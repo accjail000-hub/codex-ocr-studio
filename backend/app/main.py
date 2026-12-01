@@ -113,7 +113,7 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
                     cleaned = line.strip()
                     if cleaned:
                         # Preserve tabular-looking lines as separate spreadsheet cells.
-                        cells = re.split(r"\\s{2,}|\\t|\\s*\\|\\s*", cleaned)
+                        cells = re.split(r"\s{2,}|\t|\s*\|\s*", cleaned)
                         sheet.cell(row=row, column=1, value=page_index)
                         for col, value in enumerate(cells, start=2):
                             sheet.cell(row=row, column=col, value=value)
