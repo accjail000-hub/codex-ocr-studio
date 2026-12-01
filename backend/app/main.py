@@ -70,8 +70,9 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
         pdf = fitz.open(stream=raw, filetype="pdf")
         output = io.BytesIO()
         if format == "docx":
-            # Prefer layout-aware extraction for text-based PDFs.
-            try:
+            # Text PDFs use layout-aware conversion; image-only scans need OCR fallback.
+            native_chars = sum(len(page.get_text("text").strip()) for page in pdf)
+            if native_chars >= 40:
                 with open("/tmp/codex-input.pdf", "wb") as source:
                     source.write(raw)
                 converter = Converter("/tmp/codex-input.pdf")
@@ -79,8 +80,8 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
                 converter.close()
                 with open("/tmp/codex-output.docx", "rb") as result:
                     output.write(result.read())
-            except Exception:
-                # Scanned PDFs: OCR each page and keep page boundaries in an editable DOCX.
+            else:
+                # Scanned PDFs: generate editable OCR paragraphs, retaining page breaks.
                 document = Document()
                 for page_index, page in enumerate(pdf):
                     if page_index:
