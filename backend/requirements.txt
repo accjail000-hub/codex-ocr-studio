@@ -1,1 +1,9 @@
-fastapi\nuvicorn[standard]\npython-multipart\npytesseract\nPillow\nPyMuPDF\npdf2docx\npython-docx\nopenpyxl\n
+fastapi
+uvicorn[standard]
+python-multipart
+pytesseract
+Pillow
+PyMuPDF
+pdf2docx
+python-docx
+openpyxl
