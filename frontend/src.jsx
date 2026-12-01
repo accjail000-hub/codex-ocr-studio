@@ -10,7 +10,7 @@ function App() {
   const [format, setFormat] = useState('docx');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Selecciona una imagen o PDF para comenzar.');
-  const api = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\\/$/, '');
+  const api = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
   function chooseFile(event) {
     const selected = event.target.files?.[0];
