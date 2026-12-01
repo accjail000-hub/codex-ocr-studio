@@ -1,5 +1,1 @@
-fastapi
-uvicorn[standard]
-python-multipart
-pytesseract
-Pillow
+fastapi\nuvicorn[standard]\npython-multipart\npytesseract\nPillow\nPyMuPDF\npdf2docx\npython-docx\nopenpyxl\n
