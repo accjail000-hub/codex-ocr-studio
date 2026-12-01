@@ -2,6 +2,6 @@ services:
   - type: web
     name: codex-ocr-studio-api
     runtime: docker
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /health
