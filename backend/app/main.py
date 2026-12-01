@@ -57,7 +57,7 @@ async def ocr_pdf(file: UploadFile = File(...), lang: str = "spa"):
                 image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
                 text = pytesseract.image_to_string(image, lang=lang)
             pages.append({"page": index + 1, "text": text})
-        return {"pages": pages, "text": "\\n\\n".join(p["text"] for p in pages), "page_count": len(pages)}
+        return {"pages": pages, "text": "\n\n".join(p["text"] for p in pages), "page_count": len(pages)}
     except Exception as e:
         raise HTTPException(400, f"PDF OCR/contenido no pudo procesarse: {e}")
 
