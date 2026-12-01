@@ -19,6 +19,7 @@
     "lucide-react": "^0.468.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.4.0"
+    "@capacitor/cli": "^7.4.0",
+    "typescript": "^5.7.2"
   }
 }
