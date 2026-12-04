@@ -134,12 +134,12 @@ class EditedDocument(BaseModel):
 
 
 def split_editable_rows(line: str):
-    if "\\t" in line:
-        return [cell.strip() for cell in line.split("\\t")]
+    if "\t" in line:
+        return [cell.strip() for cell in line.split("\t")]
     if "|" in line:
         return [cell.strip() for cell in line.strip("|").split("|")]
-    if re.search(r"\\s{2,}", line):
-        return [cell.strip() for cell in re.split(r"\\s{2,}", line) if cell.strip()]
+    if re.search(r"\s{2,}", line):
+        return [cell.strip() for cell in re.split(r"\s{2,}", line) if cell.strip()]
     return None
 
 
@@ -148,7 +148,7 @@ def export_edited_docx(payload: EditedDocument):
     try:
         document = Document()
         document.core_properties.title = payload.title
-        lines = payload.text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
+        lines = payload.text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         index = 0
         while index < len(lines):
             line = lines[index].strip()
@@ -199,7 +199,7 @@ def export_edited_xlsx(payload: EditedDocument):
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "Documento editado"
-        lines = payload.text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
+        lines = payload.text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         row_index = 1
         for line in lines:
             cleaned = line.strip()
