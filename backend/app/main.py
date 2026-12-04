@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps
-import pytesseract, io, os, re, base64, zipfile
+import pytesseract, io, os, re, base64, zipfile, hashlib
 import cv2
 import numpy as np
 import fitz
