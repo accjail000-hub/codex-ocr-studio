@@ -143,7 +143,9 @@ def _run_ocr_best(image: Image.Image):
         words = [
             {"text": data["text"][i].strip(), "x": int(data["left"][i]),
              "y": int(data["top"][i]), "width": int(data["width"][i]),
-             "height": int(data["height"][i]), "confidence": float(data["conf"][i])}
+             "height": int(data["height"][i]), "confidence": float(data["conf"][i]),
+             "block_num": int(data["block_num"][i]), "par_num": int(data["par_num"][i]),
+             "line_num": int(data["line_num"][i])}
             for i in range(len(data["text"])) if data["text"][i].strip()
         ]
         return text, words, confidence, len(valid)
@@ -277,6 +279,78 @@ def _ocr_image_content(image: Image.Image):
     return text, tables
 
 
+def _ocr_image_layout(image: Image.Image):
+    """Return OCR words with coordinates and detected table bounds for ordered DOCX reconstruction."""
+    text, tables, words, language = _run_ocr_best(image)
+    return text, tables, words, language
+
+
+def _docx_add_ocr_layout(document, page):
+    """Insert OCR text and detected tables in their original top-to-bottom order."""
+    words = page.get("words") or []
+    tables = page.get("tables") or []
+    if not words:
+        for line in page.get("text", "").splitlines():
+            if line.strip():
+                document.add_paragraph(line.strip())
+        return
+
+    # Keep only the largest non-overlapping detected table regions.
+    table_regions = []
+    for table in sorted(tables, key=lambda item: item.get("width", 0) * item.get("height", 0), reverse=True):
+        x, y = table.get("x", 0), table.get("y", 0)
+        right, bottom = x + table.get("width", 0), y + table.get("height", 0)
+        if right <= x or bottom <= y:
+            continue
+        if any(x >= tx and y >= ty and right <= tr and bottom <= tb
+               for tx, ty, tr, tb in table_regions):
+            continue
+        table_regions.append((x, y, right, bottom, table))
+    table_regions.sort(key=lambda item: (item[1], item[0]))
+
+    grouped = {}
+    for word in words:
+        key = (word.get("block_num", 0), word.get("par_num", 0), word.get("line_num", 0))
+        grouped.setdefault(key, []).append(word)
+
+    blocks = []
+    for line_words in grouped.values():
+        line_words.sort(key=lambda item: item.get("x", 0))
+        text = " ".join(item.get("text", "").strip() for item in line_words if item.get("text", "").strip())
+        if not text:
+            continue
+        x = min(item.get("x", 0) for item in line_words)
+        y = min(item.get("y", 0) for item in line_words)
+        centers = [(item.get("x", 0) + item.get("width", 0) / 2,
+                    item.get("y", 0) + item.get("height", 0) / 2) for item in line_words]
+        if any(tx <= cx <= tr and ty <= cy <= tb
+               for cx, cy in centers
+               for tx, ty, tr, tb, _ in table_regions):
+            continue
+        blocks.append((y, x, "paragraph", text))
+
+    for x, y, right, bottom, table in table_regions:
+        blocks.append((y, x, "table", table))
+
+    blocks.sort(key=lambda item: (item[0], item[1], 0 if item[2] == "table" else 1))
+    for _, _, kind, content in blocks:
+        if kind == "paragraph":
+            paragraph = document.add_paragraph(content)
+            paragraph.paragraph_format.space_after = 0
+        else:
+            rows = content.get("rows", [])
+            if not rows:
+                continue
+            col_count = max(len(row) for row in rows)
+            word_table = document.add_table(rows=0, cols=col_count)
+            word_table.style = "Table Grid"
+            word_table.autofit = True
+            for row_data in rows:
+                cells = word_table.add_row().cells
+                for col_index in range(col_count):
+                    cells[col_index].text = row_data[col_index] if col_index < len(row_data) else ""
+
+
 def image_to_bytes(image: Image.Image):
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=95)
@@ -290,19 +364,20 @@ def _extract_upload_pages(filename: str, raw: bytes):
         for page_index, page in enumerate(pdf, start=1):
             text = page.get_text("text").strip()
             tables = []
+            words = []
             if not text or len(text) < 20:
                 pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
                 image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                text, tables = _ocr_image_content(image)
+                text, tables, words, _language = _ocr_image_layout(image)
             if not text.strip():
                 raise HTTPException(422, f"No se detectó texto legible en la página {page_index} del PDF.")
-            pages.append({"page": page_index, "text": text, "tables": tables})
+            pages.append({"page": page_index, "text": text, "tables": tables, "words": words})
         return pages
     image = Image.open(io.BytesIO(raw))
-    text, tables = _ocr_image_content(image)
+    text, tables, words, _language = _ocr_image_layout(image)
     if not text.strip():
         raise HTTPException(422, f"No se detectó texto legible en {filename}. Prueba con más luz, enfoque y una fotografía tomada de frente.")
-    return [{"page": 1, "text": text, "tables": tables}]
+    return [{"page": 1, "text": text, "tables": tables, "words": words}]
 
 
 @app.post("/api/pdf/preview")
@@ -369,18 +444,7 @@ async def convert_files(files: list[UploadFile] = File(...), format: str = Query
                         document.add_page_break()
                     if len(pages) > 1:
                         document.add_heading(f"Página {page['page']}", level=2)
-                    for line in page["text"].splitlines():
-                        if line.strip():
-                            document.add_paragraph(line.strip())
-                    for table_data in page["tables"]:
-                        rows = table_data.get("rows", [])
-                        if rows:
-                            table = document.add_table(rows=0, cols=max(len(row) for row in rows))
-                            table.style = "Table Grid"
-                            for row_data in rows:
-                                cells = table.add_row().cells
-                                for col, value in enumerate(row_data):
-                                    cells[col].text = value or ""
+                    _docx_add_ocr_layout(document, page)
             document.save(output)
             filename = "codex-documento-convertido.docx"
             mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
