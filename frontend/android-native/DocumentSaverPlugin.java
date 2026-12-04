@@ -15,6 +15,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.OutputStream;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.security.MessageDigest;
 import java.util.Locale;
 
@@ -72,8 +73,11 @@ public class DocumentSaverPlugin extends Plugin {
             }
             try (InputStream input = getContext().getContentResolver().openInputStream(destination)) {
                 if (input == null) throw new IllegalStateException("No se pudo verificar el archivo guardado.");
-                byte[] savedBytes = input.readAllBytes();
-                verifyPayload(savedBytes, expectedSize, expectedSha256);
+                ByteArrayOutputStream saved = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) saved.write(buffer, 0, count);
+                verifyPayload(saved.toByteArray(), expectedSize, expectedSha256);
             }
             JSObject response = new JSObject();
             response.put("saved", true);
