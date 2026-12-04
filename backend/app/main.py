@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps
-import pytesseract, io, os, re
+import pytesseract, io, os, re, base64, zipfile
 import cv2
 import numpy as np
 import fitz
@@ -266,8 +266,8 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
             workbook.save(output)
             filename = "codex-document-editable.xlsx"
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        output.seek(0)
-        return StreamingResponse(output, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        required = ["[Content_Types].xml", "word/document.xml"] if format == "docx" else ["[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml"]
+        return office_file_json(output, filename, mime, required)
     except Exception as e:
         raise HTTPException(400, f"Conversión fallida: {e}")
 
@@ -320,6 +320,20 @@ async def pdf_preview(file: UploadFile = File(...), page: int = Query(1, ge=1)):
     except Exception as exc:
         raise HTTPException(400, f"No se pudo generar la vista previa del PDF: {exc}")
 
+
+def office_file_json(output: io.BytesIO, filename: str, mime: str, required_parts: list[str]):
+    raw = output.getvalue()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw), 'r') as archive:
+            broken = archive.testzip()
+            if broken:
+                raise ValueError(f'CRC inválido en {broken}')
+            missing = [part for part in required_parts if part not in archive.namelist()]
+            if missing:
+                raise ValueError(f'Faltan componentes: {missing}')
+    except Exception as exc:
+        raise HTTPException(500, f'El documento generado no superó la validación ZIP: {exc}')
+    return {'filename': filename, 'mime': mime, 'size': len(raw), 'data': base64.b64encode(raw).decode('ascii'), 'container': 'zip', 'integrity': 'verified'}
 
 @app.post("/api/convert/files")
 async def convert_files(files: list[UploadFile] = File(...), format: str = Query("docx", pattern="^(docx|xlsx)$")):
@@ -456,12 +470,7 @@ def export_edited_docx(payload: EditedDocument):
             index += 1
         output = io.BytesIO()
         document.save(output)
-        output.seek(0)
-        return StreamingResponse(
-            output,
-            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": 'attachment; filename="codex-documento-editado.docx"'},
-        )
+        return office_file_json(output, "codex-documento-editado.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ["[Content_Types].xml", "word/document.xml"])
     except Exception as e:
         raise HTTPException(400, f"No se pudo generar Word: {e}")
 
@@ -491,11 +500,6 @@ def export_edited_xlsx(payload: EditedDocument):
             sheet.column_dimensions[letter].width = min(max(longest + 2, 12), 48)
         output = io.BytesIO()
         workbook.save(output)
-        output.seek(0)
-        return StreamingResponse(
-            output,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="codex-documento-editado.xlsx"'},
-        )
+        return office_file_json(output, "codex-documento-editado.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ["[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml"])
     except Exception as e:
         raise HTTPException(400, f"No se pudo generar Excel: {e}")
