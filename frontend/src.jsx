@@ -283,12 +283,14 @@ function App() {
       <article><h3>02 / VISTA Y EDICIÓN</h3>
         <div className="preview">{preview ? <img src={preview} alt={isPdf ? 'Primera página del PDF' : 'Documento fotografiado o seleccionado'}/> : 'La vista previa aparecerá aquí'}</div>
         <textarea value={text} onChange={event => setText(event.target.value)} placeholder="El texto reconocido aparecerá aquí…"/>
+        <h4 className="export-heading">Exportar texto reconocido y corregido</h4>
+        <p className="hint">Estos botones generan un archivo nuevo a partir del texto que aparece en el editor. Primero debes reconocer el documento.</p>
         <div className="edited-exports">
-          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word</button>
+          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word
           <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Descargar Excel</button>
           <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> Descargar TXT</button>
         </div>
-        <p className="hint">La conversión directa procesa todos los PDF e imágenes seleccionados. Los botones de exportación de esta sección generan archivos a partir del texto reconocido y editado. En Android se guardan en Documentos/Codex OCR Studio.</p>
+        <p className="hint">Puedes corregir el texto reconocido antes de exportarlo. En Android, los archivos se guardan en Documentos/Codex OCR Studio.</p>
       </article>
     </section>
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
