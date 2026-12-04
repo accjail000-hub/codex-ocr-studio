@@ -2,10 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
-import { Filesystem, Directory } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
+import { registerPlugin } from '@capacitor/core';
 import { Camera, ScanText, Upload, Download, FileText, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
 import './style.css';
+
+const DocumentSaver = registerPlugin('DocumentSaver');
 
 const API_URL = (import.meta.env.VITE_API_URL || 'https://codex-ocr-studio-api.onrender.com').replace(/\/$/, '');
 
@@ -20,23 +21,17 @@ function blobToBase64(blob) {
 
 async function downloadBlob(blob, filename) {
   if (Capacitor.isNativePlatform()) {
-    // Android scoped storage may deny direct writes to Documents.
-    // Store the generated file in the app cache, then hand its content URI
-    // to Android's native share/save sheet so the user chooses the destination.
+    // Launch Android's Storage Access Framework "Create document" picker.
+    // The user selects the actual folder/provider and Android writes the file there.
     const base64 = await blobToBase64(blob);
-    const saved = await Filesystem.writeFile({
-      path: 'exports/' + filename,
-      data: base64,
-      directory: Directory.Cache,
-      recursive: true
-    });
-    await Share.share({
-      title: 'Guardar ' + filename,
-      text: 'Selecciona dónde guardar el documento generado por Codex OCR Studio.',
-      url: saved.uri,
-      dialogTitle: 'Guardar o compartir documento'
-    });
-    return 'Se abrió el menú de Android. Elige dónde guardar ' + filename + '.';
+    const mimeType = filename.toLowerCase().endsWith('.docx')
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : filename.toLowerCase().endsWith('.xlsx')
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'text/plain';
+    const result = await DocumentSaver.saveDocument({ filename, mimeType, data: base64 });
+    if (!result?.saved) throw new Error('No se confirmó el guardado del archivo.');
+    return 'Archivo guardado correctamente en la ubicación que seleccionaste: ' + filename;
   }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -300,7 +295,7 @@ function App() {
           <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Descargar Excel</button>
           <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> Descargar TXT</button>
         </div>
-        <p className="hint">Puedes corregir el texto reconocido antes de exportarlo. En Android, se abrirá el menú del sistema para elegir dónde guardar o compartir el archivo.</p>
+        <p className="hint">Puedes corregir el texto reconocido antes de exportarlo. En Android, se abrirá el selector Guardar como para elegir la carpeta del dispositivo.</p>
       </article>
     </section>
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
