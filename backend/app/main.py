@@ -112,33 +112,65 @@ def detect_table_grids(gray, words):
     return tables[:5]
 
 
+def _run_ocr_best(image: Image.Image):
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    image = prepare_camera_document(image_to_bytes(image))
+    if image.width < 1600:
+        scale = min(2.5, 1600 / max(image.width, 1))
+        image = image.resize((int(image.width * scale), int(image.height * scale)), Image.Resampling.LANCZOS)
+
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+    gray_array = np.array(gray)
+    variants = [gray_array]
+    denoised = cv2.fastNlMeansDenoising(gray_array, None, 10, 7, 21)
+    variants.append(denoised)
+    adaptive = cv2.adaptiveThreshold(denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                     cv2.THRESH_BINARY, 31, 11)
+    variants.append(adaptive)
+
+    installed = set(pytesseract.get_languages(config=""))
+    language = "spa" if "spa" in installed else "eng"
+    best = None
+    for variant in variants:
+        candidate_image = Image.fromarray(variant)
+        for psm in (6, 11, 4):
+            config = f"--oem 3 --psm {psm}"
+            data = pytesseract.image_to_data(candidate_image, lang=language, config=config,
+                                             output_type=pytesseract.Output.DICT)
+            valid = [(token.strip(), float(data["conf"][i])) for i, token in enumerate(data["text"])
+                     if token.strip() and float(data["conf"][i]) >= 0]
+            if not valid:
+                continue
+            text = pytesseract.image_to_string(candidate_image, lang=language, config=config).strip()
+            if not text:
+                continue
+            confidence = sum(conf for _, conf in valid) / len(valid)
+            # Favor reliable text while preventing a long but noisy OCR result from winning.
+            score = confidence * min(len(" ".join(token for token, _ in valid)), 1200) ** 0.5
+            if best is None or score > best["score"]:
+                words = [{"text": data["text"][i].strip(), "x": int(data["left"][i]),
+                          "y": int(data["top"][i]), "width": int(data["width"][i]),
+                          "height": int(data["height"][i]), "confidence": float(data["conf"][i])}
+                         for i in range(len(data["text"])) if data["text"][i].strip()]
+                best = {"score": score, "text": text, "words": words}
+
+    if best is None:
+        return "", [], [], language
+    tables = detect_table_grids(gray_array, best["words"])
+    return best["text"], tables, best["words"], language
+
+
 @app.post("/api/ocr/image")
 async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
     raw = await file.read()
     try:
-        im = prepare_camera_document(raw)
-        if im.width < 1400:
-            scale = min(2.5, 1400 / max(im.width, 1))
-            im = im.resize((int(im.width * scale), int(im.height * scale)), Image.Resampling.LANCZOS)
-        gray = ImageOps.autocontrast(ImageOps.grayscale(im))
-        installed = set(pytesseract.get_languages(config=""))
-        ocr_lang = lang if lang in installed else ("spa" if "spa" in installed else "eng")
-        text = ""
-        for config in ["--oem 3 --psm 6", "--oem 3 --psm 11"]:
-            candidate = pytesseract.image_to_string(gray, lang=ocr_lang, config=config).strip()
-            if len(candidate) > len(text):
-                text = candidate
-        data = pytesseract.image_to_data(gray, lang=ocr_lang, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT)
-        words = [{"text": token.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
-                  "width": int(data["width"][i]), "height": int(data["height"][i]),
-                  "confidence": float(data["conf"][i])}
-                 for i, token in enumerate(data["text"]) if token.strip()]
-        lines = group_ocr_lines(data)
-        tables = detect_table_grids(np.array(gray), words)
+        image = Image.open(io.BytesIO(raw))
+        text, tables, words, language = _run_ocr_best(image)
         if not text:
-            raise HTTPException(422, "No se detectó texto. Acerca la cámara, mejora la iluminación y enfoca la hoja.")
+            raise HTTPException(422, "No se detectó texto legible. Acerca la cámara, mejora la iluminación, evita sombras y enfoca la hoja.")
+        lines = text.splitlines()
         return {"text": text, "lines": lines, "words": words, "tables": tables,
-                "width": im.width, "height": im.height, "language": ocr_lang,
+                "width": image.width, "height": image.height, "language": language,
                 "page_type": "table" if tables else "document", "table_count": len(tables)}
     except HTTPException:
         raise
@@ -146,7 +178,6 @@ async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
         raise HTTPException(503, "Tesseract no está instalado en el servidor.")
     except Exception as e:
         raise HTTPException(400, f"No se pudo procesar la fotografía: {e}")
-
 
 @app.post("/api/ocr/pdf")
 async def ocr_pdf(file: UploadFile = File(...), lang: str = "spa"):
@@ -235,20 +266,7 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
 
 
 def _ocr_image_content(image: Image.Image):
-    image = ImageOps.exif_transpose(image).convert("RGB")
-    image = prepare_camera_document(image_to_bytes(image))
-    if image.width < 1600:
-        scale = min(2.5, 1600 / max(image.width, 1))
-        image = image.resize((int(image.width * scale), int(image.height * scale)), Image.Resampling.LANCZOS)
-    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
-    installed = set(pytesseract.get_languages(config=""))
-    language = "spa" if "spa" in installed else "eng"
-    data = pytesseract.image_to_data(gray, lang=language, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT)
-    words = [{"text": token.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
-              "width": int(data["width"][i]), "height": int(data["height"][i])}
-             for i, token in enumerate(data["text"]) if token.strip()]
-    text = pytesseract.image_to_string(gray, lang=language, config="--oem 3 --psm 6").strip()
-    tables = detect_table_grids(np.array(gray), words)
+    text, tables, _words, _language = _run_ocr_best(image)
     return text, tables
 
 
@@ -269,10 +287,14 @@ def _extract_upload_pages(filename: str, raw: bytes):
                 pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
                 image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
                 text, tables = _ocr_image_content(image)
+            if not text.strip():
+                raise HTTPException(422, f"No se detectó texto legible en la página {page_index} del PDF.")
             pages.append({"page": page_index, "text": text, "tables": tables})
         return pages
     image = Image.open(io.BytesIO(raw))
     text, tables = _ocr_image_content(image)
+    if not text.strip():
+        raise HTTPException(422, f"No se detectó texto legible en {filename}. Prueba con más luz, enfoque y una fotografía tomada de frente.")
     return [{"page": 1, "text": text, "tables": tables}]
 
 
