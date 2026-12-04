@@ -92,8 +92,8 @@ def detect_table_grids(gray, words):
             continue
         vcontours, _ = cv2.findContours(vertical[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         hcontours, _ = cv2.findContours(horizontal[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        xs = sorted(set([x] + [x + cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] // 2 for c in vcontours]))
-        ys = sorted(set([y] + [y + cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3] // 2 for c in hcontours]))
+        xs = sorted(set([x, x + tw] + [x + cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] // 2 for c in vcontours]))
+        ys = sorted(set([y, y + th] + [y + cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3] // 2 for c in hcontours]))
         xs = [v for v in xs if x <= v <= x + tw]
         ys = [v for v in ys if y <= v <= y + th]
         if len(xs) < 3 or len(ys) < 2:
