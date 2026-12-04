@@ -407,8 +407,14 @@ async def convert_files(files: list[UploadFile] = File(...), format: str = Query
             workbook.save(output)
             filename = "codex-documento-convertido.xlsx"
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        output.seek(0)
-        return StreamingResponse(output, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        required = (
+            ["[Content_Types].xml", "word/document.xml"]
+            if format == "docx"
+            else ["[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml"]
+        )
+        # Match the JSON/Base64 contract expected by the Android and web clients.
+        # Validate the Office ZIP package before transmitting any bytes.
+        return office_file_json(output, filename, mime, required)
     except HTTPException:
         raise
     except Exception as exc:
