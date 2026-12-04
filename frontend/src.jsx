@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
+import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { ScanText, Upload, Download, FileText, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
+import { Camera, ScanText, Upload, Download, FileText, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
 import './style.css';
 
 const API_URL = (import.meta.env.VITE_API_URL || 'https://codex-ocr-studio-api.onrender.com').replace(/\/$/, '');
@@ -80,7 +80,7 @@ function App() {
     if (busy) return;
     try {
       setStatus('Abriendo cámara…');
-      const photo = await Camera.getPhoto({
+      const photo = await CapacitorCamera.getPhoto({
         quality: 92,
         width: 2400,
         correctOrientation: true,
