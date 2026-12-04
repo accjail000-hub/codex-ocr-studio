@@ -192,10 +192,10 @@ function App() {
             if (!rows.length) return '';
             const width = Math.max(...rows.map(row => row.length));
             return '[Tabla ' + (tableIndex + 1) + ']\\n' + rows.map(row =>
-              '| ' + Array.from({ length: width }, (_, column) => String(row[column] || '').replace(/\\|/g, '/')).join(' | ') + ' |'
-            ).join('\\n');
-          }).filter(Boolean).join('\\n\\n');
-          if (tableText) pageText += '\\n\\n' + tableText;
+              '| ' + Array.from({ length: width }, (_, column) => String(row[column] || '').replaceAll('|', '/')).join(' | ') + ' |'
+            ).join('\n');
+          }).filter(Boolean).join('\n\n');
+          if (tableText) pageText += '\n\n' + tableText;
         }
         pageResults.push(files.length > 1 ? '--- Página ' + (index + 1) + ' ---\\n' + pageText : pageText);
       }
