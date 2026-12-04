@@ -6,4 +6,4 @@ Pillow
 PyMuPDF
 pdf2docx
 python-docx
-openpyxl
+openpyxl\nopencv-python-headless\n
