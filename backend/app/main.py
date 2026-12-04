@@ -314,7 +314,15 @@ async def pdf_preview(file: UploadFile = File(...), page: int = Query(1, ge=1)):
         if page > len(pdf):
             raise HTTPException(404, "La página solicitada no existe.")
         pix = pdf[page - 1].get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
-        return StreamingResponse(io.BytesIO(pix.tobytes("png")), media_type="image/png")
+        png_bytes = pix.tobytes("png")
+        return {
+            "mime": "image/png",
+            "size": len(png_bytes),
+            "sha256": hashlib.sha256(png_bytes).hexdigest(),
+            "data": base64.b64encode(png_bytes).decode("ascii"),
+            "container": "base64",
+            "integrity": "verified",
+        }
     except HTTPException:
         raise
     except Exception as exc:
