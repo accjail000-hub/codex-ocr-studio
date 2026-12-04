@@ -286,7 +286,7 @@ function App() {
         <h4 className="export-heading">Exportar texto reconocido y corregido</h4>
         <p className="hint">Estos botones generan un archivo nuevo a partir del texto que aparece en el editor. Primero debes reconocer el documento.</p>
         <div className="edited-exports">
-          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word
+          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word</button>
           <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Descargar Excel</button>
           <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> Descargar TXT</button>
         </div>
