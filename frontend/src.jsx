@@ -81,8 +81,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Toma una fotografía o adjunta un documento para comenzar.');
   const file = files[0] || null;
-  const preview = isPdf ? pdfPreview : (previews[0] || '');
   const isPdf = !!file && (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
+  const preview = isPdf ? pdfPreview : (previews[0] || '');
   const canExport = !!text.trim() && !busy;
 
   useEffect(() => {
@@ -184,7 +184,20 @@ function App() {
         }
         const result = await response.json();
         const recognized = (result.text || '').trim();
-        pageResults.push(files.length > 1 ? '--- Página ' + (index + 1) + ' ---\n' + recognized : recognized);
+        if (!recognized) throw new Error('No se detectó texto en ' + current.name + '. Prueba con más luz, enfoca la hoja y evita sombras.');
+        let pageText = recognized;
+        if (Array.isArray(result.tables) && result.tables.length) {
+          const tableText = result.tables.map((table, tableIndex) => {
+            const rows = Array.isArray(table.rows) ? table.rows : [];
+            if (!rows.length) return '';
+            const width = Math.max(...rows.map(row => row.length));
+            return '[Tabla ' + (tableIndex + 1) + ']\\n' + rows.map(row =>
+              '| ' + Array.from({ length: width }, (_, column) => String(row[column] || '').replace(/\\|/g, '/')).join(' | ') + ' |'
+            ).join('\\n');
+          }).filter(Boolean).join('\\n\\n');
+          if (tableText) pageText += '\\n\\n' + tableText;
+        }
+        pageResults.push(files.length > 1 ? '--- Página ' + (index + 1) + ' ---\\n' + pageText : pageText);
       }
       const combined = pageResults.filter(Boolean).join('\n\n');
       setText(combined);
@@ -258,7 +271,7 @@ function App() {
           <button type="button" className="add-page" disabled={busy} onClick={takePhoto}><Plus size={16}/> Añadir otra página con cámara</button>
         </div>}
         <button className="primary" disabled={!files.length || busy} onClick={recognize}>{busy ? 'Procesando…' : 'Reconocer documento'}</button>
-        <div className="convert-panel"><h4>Convertir PDF o imágenes</h4><p>Convierte los archivos seleccionados, incluidos documentos fotografiados, a Word o Excel editable.</p>
+        <div className="convert-panel"><h4>Convertir PDF e imágenes</h4><p>Convierte archivos PDF, fotografías y escaneos directamente a Word o Excel editable. No necesitas reconocerlos primero.</p>
           <div className="format-options">
             <button type="button" className={format === 'docx' ? 'format active' : 'format'} onClick={() => setFormat('docx')}><FileText size={18}/> Word</button>
             <button type="button" className={format === 'xlsx' ? 'format active' : 'format'} onClick={() => setFormat('xlsx')}><FileSpreadsheet size={18}/> Excel</button>
@@ -275,7 +288,7 @@ function App() {
           <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Descargar Excel</button>
           <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> Descargar TXT</button>
         </div>
-        <p className="hint">Puedes fotografiar varias páginas consecutivas. Corrige el texto y descarga los archivos. En Android se guardan en Documentos/Codex OCR Studio; en navegador se descargan normalmente.</p>
+        <p className="hint">La conversión directa procesa todos los PDF e imágenes seleccionados. Los botones de exportación de esta sección generan archivos a partir del texto reconocido y editado. En Android se guardan en Documentos/Codex OCR Studio.</p>
       </article>
     </section>
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
