@@ -1,6 +1,7 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from PIL import Image
 import pytesseract, io, os, re
 import fitz
@@ -125,3 +126,103 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
         return StreamingResponse(output, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     except Exception as e:
         raise HTTPException(400, f"Conversión fallida: {e}")
+
+
+class EditedDocument(BaseModel):
+    text: str = Field(min_length=1, max_length=1000000)
+    title: str = Field(default="Documento editado", max_length=200)
+
+
+def split_editable_rows(line: str):
+    if "\\t" in line:
+        return [cell.strip() for cell in line.split("\\t")]
+    if "|" in line:
+        return [cell.strip() for cell in line.strip("|").split("|")]
+    if re.search(r"\\s{2,}", line):
+        return [cell.strip() for cell in re.split(r"\\s{2,}", line) if cell.strip()]
+    return None
+
+
+@app.post("/api/export/docx")
+def export_edited_docx(payload: EditedDocument):
+    try:
+        document = Document()
+        document.core_properties.title = payload.title
+        lines = payload.text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
+        index = 0
+        while index < len(lines):
+            line = lines[index].strip()
+            if not line:
+                index += 1
+                continue
+            if re.match(r"^---\\s*P[aá]gina\\s+\\d+\\s*---$", line, re.IGNORECASE):
+                document.add_page_break()
+                index += 1
+                continue
+            cells = split_editable_rows(line)
+            if cells and len(cells) > 1:
+                table_lines = []
+                while index < len(lines):
+                    row = split_editable_rows(lines[index].strip())
+                    if not row or len(row) < 2:
+                        break
+                    table_lines.append(row)
+                    index += 1
+                width = max(len(row) for row in table_lines)
+                table = document.add_table(rows=0, cols=width)
+                table.style = "Table Grid"
+                for row_data in table_lines:
+                    row = table.add_row().cells
+                    for col, value in enumerate(row_data):
+                        row[col].text = value
+                continue
+            if len(line) <= 90 and (line.isupper() or line.endswith(":")):
+                document.add_heading(line.rstrip(":"), level=2)
+            else:
+                document.add_paragraph(line)
+            index += 1
+        output = io.BytesIO()
+        document.save(output)
+        output.seek(0)
+        return StreamingResponse(
+            output,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": 'attachment; filename="codex-documento-editado.docx"'},
+        )
+    except Exception as e:
+        raise HTTPException(400, f"No se pudo generar Word: {e}")
+
+
+@app.post("/api/export/xlsx")
+def export_edited_xlsx(payload: EditedDocument):
+    try:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Documento editado"
+        lines = payload.text.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n")
+        row_index = 1
+        for line in lines:
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            if re.match(r"^---\\s*P[aá]gina\\s+\\d+\\s*---$", cleaned, re.IGNORECASE):
+                row_index += 1
+                continue
+            cells = split_editable_rows(cleaned) or [cleaned]
+            for col_index, value in enumerate(cells, start=1):
+                sheet.cell(row=row_index, column=col_index, value=value)
+            row_index += 1
+        for column_cells in sheet.columns:
+            letter = column_cells[0].column_letter
+            longest = max((len(str(cell.value or "")) for cell in column_cells), default=10)
+            sheet.column_dimensions[letter].width = min(max(longest + 2, 12), 48)
+        output = io.BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        return StreamingResponse(
+            output,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="codex-documento-editado.xlsx"'},
+        )
+    except Exception as e:
+        raise HTTPException(400, f"No se pudo generar Excel: {e}")
