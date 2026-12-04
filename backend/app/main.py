@@ -353,7 +353,7 @@ async def convert_files(files: list[UploadFile] = File(...), format: str = Query
                     else:
                         for line in page["text"].splitlines():
                             if line.strip():
-                                cells = re.split(r"\\s{2,}|\\t|\\s*\\|\\s*", line.strip())
+                                cells = re.split(r"\s{2,}|\t|\s*\|\s*", line.strip())
                                 for col_index, value in enumerate(cells, start=1):
                                     sheet.cell(row=row_index, column=col_index, value=value)
                                 row_index += 1
