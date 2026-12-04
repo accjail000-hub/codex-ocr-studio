@@ -47,6 +47,24 @@ async function downloadBlob(blob, filename) {
   return 'Descarga iniciada: ' + filename;
 }
 
+async function officeResponseBlob(response) {
+  if (!response.ok) {
+    let message = 'Error del servidor (' + response.status + ')';
+    try { message = (await response.json()).detail || message; } catch {}
+    throw new Error(message);
+  }
+  const payload = await response.json();
+  if (payload?.integrity !== 'verified' || payload?.container !== 'zip' || !payload?.data) {
+    throw new Error('El servidor no entregó un documento Office validado.');
+  }
+  const binary = atob(payload.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  if (bytes.length !== payload.size || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new Error('El archivo recibido no conserva su estructura ZIP original.');
+  }
+  return new Blob([bytes], { type: payload.mime });
+}
 async function responseBlob(response) {
   if (!response.ok) {
     let message = 'Error del servidor (' + response.status + ')';
@@ -231,7 +249,7 @@ function App() {
     files.forEach(item => data.append('files', item, item.name || 'documento'));
     try {
       const response = await fetch(API_URL + '/api/convert/files?format=' + format, { method: 'POST', body: data });
-      const blob = await responseBlob(response);
+      const blob = await officeResponseBlob(response);
       const filename = format === 'docx' ? 'codex-documento-convertido.docx' : 'codex-documento-convertido.xlsx';
       const message = await downloadBlob(blob, filename);
       setStatus('Conversión completada. ' + message);
@@ -248,7 +266,7 @@ function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, title: file?.name || 'Documento editado' })
       });
-      const blob = await responseBlob(response);
+      const blob = await officeResponseBlob(response);
       const filename = target === 'docx' ? 'codex-documento-editado.docx' : 'codex-documento-editado.xlsx';
       setStatus('Documento ' + target.toUpperCase() + ' generado. ' + await downloadBlob(blob, filename));
     } catch (error) { setStatus('Error al generar/descargar: ' + error.message); }
