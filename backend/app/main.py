@@ -509,3 +509,8 @@ def export_edited_xlsx(payload: EditedDocument):
         return office_file_json(output, "codex-documento-editado.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ["[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml"])
     except Exception as e:
         raise HTTPException(400, f"No se pudo generar Excel: {e}")
+
+
+# Layout-preserving PDF text editing API
+from .pdf_editable import router as editable_pdf_router
+app.include_router(editable_pdf_router)
