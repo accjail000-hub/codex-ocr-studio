@@ -4,6 +4,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps
 import pytesseract, io, os, re
+import cv2
+import numpy as np
 import fitz
 from docx import Document
 from docx.shared import Inches
@@ -26,46 +28,125 @@ def root():
 def health():
     return {"status": "ok", "service": "codex-ocr-studio", "features": ["image-ocr", "pdf-ocr", "pdf-to-docx", "pdf-to-xlsx", "edited-docx-export", "edited-xlsx-export"]}
 
+
+def _order_points(points):
+    points = np.asarray(points, dtype="float32")
+    total = points.sum(axis=1)
+    diff = np.diff(points, axis=1).reshape(-1)
+    return np.array([points[np.argmin(total)], points[np.argmin(diff)],
+                     points[np.argmax(total)], points[np.argmax(diff)]], dtype="float32")
+
+
+def prepare_camera_document(raw: bytes):
+    source = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    image = cv2.cvtColor(np.array(source), cv2.COLOR_RGB2BGR)
+    h, w = image.shape[:2]
+    scale = min(1.0, 2400.0 / max(h, w))
+    if scale < 1.0:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150)
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    page = None
+    area_limit = image.shape[0] * image.shape[1] * 0.20
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:20]:
+        if cv2.contourArea(contour) < area_limit:
+            continue
+        approx = cv2.approxPolyDP(contour, 0.02 * cv2.arcLength(contour, True), True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            page = _order_points(approx.reshape(4, 2))
+            break
+    if page is not None:
+        tl, tr, br, bl = page
+        out_w = int(max(np.linalg.norm(br - bl), np.linalg.norm(tr - tl)))
+        out_h = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
+        if out_w > 300 and out_h > 300:
+            target = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype="float32")
+            matrix = cv2.getPerspectiveTransform(page, target)
+            image = cv2.warpPerspective(image, matrix, (out_w, out_h), borderMode=cv2.BORDER_REPLICATE)
+    return Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+
+
+def group_ocr_lines(data):
+    grouped = {}
+    for i, token in enumerate(data["text"]):
+        token = token.strip()
+        if token:
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            grouped.setdefault(key, []).append((int(data["left"][i]), token))
+    return [" ".join(token for _, token in sorted(grouped[key])) for key in sorted(grouped)]
+
+
+def detect_table_grids(gray, words):
+    h, w = gray.shape[:2]
+    binary = cv2.adaptiveThreshold(255 - gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -2)
+    horizontal = cv2.morphologyEx(binary, cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, w // 30), 1)))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 30))))
+    contours, _ = cv2.findContours(cv2.add(horizontal, vertical), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    tables = []
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+        x, y, tw, th = cv2.boundingRect(contour)
+        if tw < w * 0.18 or th < h * 0.06 or cv2.contourArea(contour) < w * h * 0.003:
+            continue
+        vcontours, _ = cv2.findContours(vertical[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        hcontours, _ = cv2.findContours(horizontal[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        xs = sorted(set([x] + [x + cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] // 2 for c in vcontours]))
+        ys = sorted(set([y] + [y + cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3] // 2 for c in hcontours]))
+        xs = [v for v in xs if x <= v <= x + tw]
+        ys = [v for v in ys if y <= v <= y + th]
+        if len(xs) < 3 or len(ys) < 2:
+            continue
+        rows = []
+        for ri in range(len(ys) - 1):
+            row = []
+            for ci in range(len(xs) - 1):
+                selected = [word for word in words
+                    if xs[ci] <= word["x"] + word["width"] / 2 < xs[ci+1]
+                    and ys[ri] <= word["y"] + word["height"] / 2 < ys[ri+1]]
+                row.append(" ".join(item["text"] for item in sorted(selected, key=lambda item: (item["y"], item["x"]))))
+            rows.append(row)
+        if rows:
+            tables.append({"x": x, "y": y, "width": tw, "height": th, "rows": rows})
+    return tables[:5]
+
+
 @app.post("/api/ocr/image")
 async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
     raw = await file.read()
     try:
-        # Validate actual image bytes rather than relying on Android's MIME type.
-        im = Image.open(io.BytesIO(raw))
-        im.load()
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        if im.width < 1200:
-            scale = min(3.0, 1200 / max(im.width, 1))
+        im = prepare_camera_document(raw)
+        if im.width < 1400:
+            scale = min(2.5, 1400 / max(im.width, 1))
             im = im.resize((int(im.width * scale), int(im.height * scale)), Image.Resampling.LANCZOS)
-        gray = ImageOps.grayscale(im)
-        gray = ImageOps.autocontrast(gray)
-        # OCR with the requested language, then a robust alternate page segmentation.
+        gray = ImageOps.autocontrast(ImageOps.grayscale(im))
         installed = set(pytesseract.get_languages(config=""))
         ocr_lang = lang if lang in installed else ("spa" if "spa" in installed else "eng")
-        configs = ["--oem 3 --psm 6", "--oem 3 --psm 11"]
         text = ""
-        for config in configs:
+        for config in ["--oem 3 --psm 6", "--oem 3 --psm 11"]:
             candidate = pytesseract.image_to_string(gray, lang=ocr_lang, config=config).strip()
             if len(candidate) > len(text):
                 text = candidate
-            if len(text) >= 8:
-                break
         data = pytesseract.image_to_data(gray, lang=ocr_lang, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT)
-        words = [
-            {"text": t.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
-             "width": int(data["width"][i]), "height": int(data["height"][i]),
-             "confidence": float(data["conf"][i])}
-            for i, t in enumerate(data["text"]) if t.strip()
-        ]
+        words = [{"text": token.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
+                  "width": int(data["width"][i]), "height": int(data["height"][i]),
+                  "confidence": float(data["conf"][i])}
+                 for i, token in enumerate(data["text"]) if token.strip()]
+        lines = group_ocr_lines(data)
+        tables = detect_table_grids(np.array(gray), words)
         if not text:
-            raise HTTPException(422, "No se detectó texto en la imagen. Prueba con una imagen más nítida.")
-        return {"text": text, "words": words, "width": im.width, "height": im.height, "language": ocr_lang}
+            raise HTTPException(422, "No se detectó texto. Acerca la cámara, mejora la iluminación y enfoca la hoja.")
+        return {"text": text, "lines": lines, "words": words, "tables": tables,
+                "width": im.width, "height": im.height, "language": ocr_lang,
+                "page_type": "table" if tables else "document", "table_count": len(tables)}
     except HTTPException:
         raise
     except pytesseract.TesseractNotFoundError:
         raise HTTPException(503, "Tesseract no está instalado en el servidor.")
     except Exception as e:
-        raise HTTPException(400, f"No se pudo leer la imagen: {e}")
+        raise HTTPException(400, f"No se pudo procesar la fotografía: {e}")
+
 
 @app.post("/api/ocr/pdf")
 async def ocr_pdf(file: UploadFile = File(...), lang: str = "spa"):
