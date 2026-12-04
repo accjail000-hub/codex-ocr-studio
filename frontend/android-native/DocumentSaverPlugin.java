@@ -14,6 +14,9 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.OutputStream;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 @CapacitorPlugin(name = "DocumentSaver")
 public class DocumentSaverPlugin extends Plugin {
@@ -22,16 +25,20 @@ public class DocumentSaverPlugin extends Plugin {
         String filename = call.getString("filename");
         String mimeType = call.getString("mimeType");
         String encoded = call.getString("data");
+        String expectedSha256 = call.getString("expectedSha256");
+        Integer expectedSize = call.getInt("expectedSize");
 
         if (filename == null || filename.trim().isEmpty()
                 || mimeType == null || mimeType.trim().isEmpty()
-                || encoded == null || encoded.isEmpty()) {
+                || encoded == null || encoded.isEmpty()
+                || expectedSha256 == null || expectedSize == null) {
             call.reject("Faltan datos para guardar el documento.");
             return;
         }
 
         try {
-            byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+            byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+            verifyPayload(bytes, expectedSize, expectedSha256);
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType(mimeType);
@@ -53,19 +60,41 @@ public class DocumentSaverPlugin extends Plugin {
 
         Uri destination = result.getData().getData();
         String encoded = call.getString("data");
+        Integer expectedSize = call.getInt("expectedSize");
+        String expectedSha256 = call.getString("expectedSha256");
         try {
-            byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
+            byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+            verifyPayload(bytes, expectedSize, expectedSha256);
             try (OutputStream output = getContext().getContentResolver().openOutputStream(destination, "w")) {
                 if (output == null) throw new IllegalStateException("Android no pudo abrir el destino seleccionado.");
                 output.write(bytes);
                 output.flush();
             }
+            try (InputStream input = getContext().getContentResolver().openInputStream(destination)) {
+                if (input == null) throw new IllegalStateException("No se pudo verificar el archivo guardado.");
+                byte[] savedBytes = input.readAllBytes();
+                verifyPayload(savedBytes, expectedSize, expectedSha256);
+            }
             JSObject response = new JSObject();
             response.put("saved", true);
             response.put("uri", destination.toString());
+            response.put("bytes", expectedSize);
+            response.put("sha256", expectedSha256);
             call.resolve(response);
         } catch (Exception exception) {
             call.reject("No se pudo escribir el archivo en la ubicación seleccionada: " + exception.getMessage(), exception);
+        }
+    }
+
+    private void verifyPayload(byte[] bytes, Integer expectedSize, String expectedSha256) throws Exception {
+        if (expectedSize == null || bytes.length != expectedSize) {
+            throw new IllegalStateException("El tamaño del archivo cambió durante la transferencia.");
+        }
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder actual = new StringBuilder();
+        for (byte value : digest) actual.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        if (!actual.toString().equalsIgnoreCase(expectedSha256)) {
+            throw new IllegalStateException("La integridad binaria del archivo no coincide. No se guardó un documento alterado.");
         }
     }
 }
