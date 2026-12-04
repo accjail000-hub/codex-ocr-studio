@@ -221,4 +221,9 @@ function App() {
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
   </main>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+const rootElement = document.getElementById('root');
+if (!rootElement) {
+  throw new Error('No se encontró el contenedor principal de la aplicación (#root).');
+}
+createRoot(rootElement).render(<App />);
+if (window.__codexBootComplete) window.__codexBootComplete();
