@@ -75,6 +75,34 @@ async function officeResponseBlob(response) {
   }
   return new Blob([bytes], { type: payload.mime });
 }
+async function binaryJsonBlob(response, expectedMime) {
+  if (!response.ok) {
+    let message = 'Error del servidor (' + response.status + ')';
+    try { message = (await response.json()).detail || message; } catch {}
+    throw new Error(message);
+  }
+  const payload = await response.json();
+  if (payload?.container !== 'base64' || payload?.integrity !== 'verified' ||
+      payload?.mime !== expectedMime || typeof payload.data !== 'string') {
+    throw new Error('El servidor no entregó un archivo binario validado.');
+  }
+  const binary = atob(payload.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  if (bytes.length !== payload.size) throw new Error('El tamaño del archivo recibido no coincide.');
+  const signatureOk = expectedMime === 'application/pdf'
+    ? bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46
+    : expectedMime === 'image/png'
+      ? bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+      : false;
+  if (!signatureOk) throw new Error('La firma del archivo recibido es inválida.');
+  if (payload.sha256) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    if (actual !== payload.sha256) throw new Error('La verificación SHA-256 del archivo falló.');
+  }
+  return { blob: new Blob([bytes], { type: expectedMime }), base64: payload.data, payload };
+}
 async function responseBlob(response) {
   if (!response.ok) {
     let message = 'Error del servidor (' + response.status + ')';
@@ -143,17 +171,9 @@ function App() {
         const data = new FormData();
         data.append('file', first, first.name || 'documento.pdf');
         const response = await fetch(API_URL + '/api/pdf/preview?page=' + currentPdfPage, { method: 'POST', body: data });
-        const blob = await responseBlob(response);
-        if (blob.type !== 'image/png') throw new Error('El servidor no devolvió una imagen PNG válida.');
-        // Android WebView can intermittently fail to render blob: object URLs
-        // created from fetch responses. A data URL is more reliable in APK.
-        const dataUrl = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('No se pudo cargar la imagen de la página.'));
-          reader.readAsDataURL(blob);
-        });
-        if (!cancelled) setPdfPreview(dataUrl);
+        const result = await binaryJsonBlob(response, 'image/png');
+        // Use the server-validated Base64 PNG directly; no binary string conversion.
+        if (!cancelled) setPdfPreview('data:image/png;base64,' + result.base64);
       } catch (error) {
         if (!cancelled) {
           setPdfPreview('');
@@ -318,8 +338,8 @@ function App() {
         text: pdfEdits[block.id] ?? block.text
       }))));
       const response = await fetch(API_URL + '/api/pdf/editable/export', { method: 'POST', body: data });
-      const blob = await responseBlob(response);
-      const message = await downloadBlob(blob, 'codex-pdf-editable.pdf');
+      const result = await binaryJsonBlob(response, 'application/pdf');
+      const message = await downloadBlob(result.blob, 'codex-pdf-editable.pdf');
       setStatus('PDF editable generado. ' + message + ' Se conservaron las páginas originales y se modificaron solo los bloques editados.');
     } catch (error) {
       setStatus('Error al exportar PDF editable: ' + (error.message || 'Error'));
