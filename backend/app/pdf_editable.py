@@ -207,7 +207,7 @@ async def export_editable_pdf(
             raise ValueError("La validación detectó un cambio inesperado en el número de páginas.")
         for index, check_page in enumerate(check):
             pix = check_page.get_pixmap(matrix=fitz.Matrix(0.35, 0.35), alpha=False)
-            if not pix.samples or not any(pix.samples):
+            if not pix.samples or min(pix.samples) >= 250:
                 raise ValueError(f"La página {index + 1} quedó vacía; se canceló la descarga.")
         check.close()
 
