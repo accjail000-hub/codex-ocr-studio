@@ -10,34 +10,44 @@ const DocumentSaver = registerPlugin('DocumentSaver');
 
 const API_URL = (import.meta.env.VITE_API_URL || 'https://codex-ocr-studio-api.onrender.com').replace(/\/$/, '');
 
-async function blobToBase64(blob) {
-  const buffer = await blob.arrayBuffer();
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return { data: btoa(binary), sha256, size: bytes.length };
-}
-
 async function downloadBlob(blob, filename) {
   if (Capacitor.isNativePlatform()) {
-    // Preserve the exact binary payload and verify its checksum on Android.
-    const payload = await blobToBase64(blob);
+    // Transfer in small chunks: never create a second full-size Base64 copy of a PDF in memory.
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     const mimeType = filename.toLowerCase().endsWith('.docx')
       ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       : filename.toLowerCase().endsWith('.xlsx')
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         : filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'text/plain';
-    const result = await DocumentSaver.saveDocument({
-      filename, mimeType, data: payload.data,
-      expectedSha256: payload.sha256, expectedSize: payload.size
-    });
-    if (!result?.saved) throw new Error('Android no confirmó el guardado íntegro del archivo.');
-    return 'Archivo guardado y verificado en la ubicación seleccionada: ' + filename;
+    let sessionStarted = false;
+    try {
+      const ready = await DocumentSaver.saveDocument({
+        filename, mimeType, expectedSha256: sha256, expectedSize: bytes.length
+      });
+      if (!ready?.ready) throw new Error('Android no preparó el archivo para guardar.');
+      sessionStarted = true;
+      const transferSize = 256 * 1024;
+      for (let offset = 0; offset < bytes.length; offset += transferSize) {
+        const part = bytes.subarray(offset, Math.min(offset + transferSize, bytes.length));
+        let binary = '';
+        for (let i = 0; i < part.length; i += 0x8000) {
+          binary += String.fromCharCode(...part.subarray(i, Math.min(i + 0x8000, part.length)));
+        }
+        await DocumentSaver.writeChunk({ data: btoa(binary) });
+      }
+      const result = await DocumentSaver.finishDocument();
+      sessionStarted = false;
+      if (!result?.saved) throw new Error('Android no confirmó el guardado íntegro del archivo.');
+      return 'Archivo guardado y verificado en la ubicación seleccionada: ' + filename;
+    } catch (error) {
+      if (sessionStarted) {
+        try { await DocumentSaver.cancelSave(); } catch {}
+      }
+      throw error;
+    }
   }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
