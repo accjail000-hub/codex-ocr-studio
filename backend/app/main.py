@@ -2,7 +2,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from PIL import Image
+from PIL import Image, ImageOps
 import pytesseract, io, os, re
 import fitz
 from docx import Document
@@ -180,7 +180,7 @@ def export_edited_docx(payload: EditedDocument):
             if not line:
                 index += 1
                 continue
-            if re.match(r"^---\\s*P[aá]gina\\s+\\d+\\s*---$", line, re.IGNORECASE):
+            if re.match(r"^---\s*P[aá]gina\s+\d+\s*---$", line, re.IGNORECASE):
                 document.add_page_break()
                 index += 1
                 continue
