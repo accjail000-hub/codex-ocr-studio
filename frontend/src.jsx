@@ -263,7 +263,7 @@ function App() {
             <button type="button" className={format === 'docx' ? 'format active' : 'format'} onClick={() => setFormat('docx')}><FileText size={18}/> Word</button>
             <button type="button" className={format === 'xlsx' ? 'format active' : 'format'} onClick={() => setFormat('xlsx')}><FileSpreadsheet size={18}/> Excel</button>
           </div>
-          <button className="convert" disabled={!files.length || busy} onClick={convert}>{`Convertir y descargar ${format.toUpperCase()}`}</button></button>
+          <button className="convert" disabled={!files.length || busy} onClick={convert}>{`Convertir y descargar ${format.toUpperCase()}`}</button>
         </div>
         <p className="status" aria-live="polite">{status}</p>
       </aside>
