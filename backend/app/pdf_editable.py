@@ -1,0 +1,181 @@
+"""Layout-preserving PDF text editing endpoints for Codex OCR Studio.
+
+The original PDF page remains the background. Text is extracted as positioned
+blocks (native PDF text when available, OCR otherwise), then only edited
+regions are covered and replacement text is written back at the same location.
+"""
+import io
+import json
+import re
+from typing import Any
+
+import fitz
+import pytesseract
+from PIL import Image
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+
+router = APIRouter(prefix="/api/pdf/editable", tags=["editable-pdf"])
+
+
+def _native_blocks(page: fitz.Page) -> list[dict[str, Any]]:
+    result = []
+    data = page.get_text("dict")
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = line.get("spans", [])
+            text = "".join(span.get("text", "") for span in spans).strip()
+            if not text:
+                continue
+            rect = fitz.Rect(line.get("bbox", block.get("bbox")))
+            if rect.is_empty or rect.is_infinite:
+                continue
+            first = spans[0] if spans else {}
+            result.append({
+                "id": f"p{page.number + 1}-b{len(result) + 1}",
+                "page": page.number + 1,
+                "text": text,
+                "bbox": [round(v, 2) for v in rect],
+                "font_size": round(float(first.get("size", 10)), 2),
+                "font": first.get("font", "Helvetica"),
+                "source": "pdf",
+            })
+    return result
+
+
+def _ocr_blocks(page: fitz.Page) -> list[dict[str, Any]]:
+    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+    image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+    data = pytesseract.image_to_data(
+        image, lang="spa", config="--oem 3 --psm 6",
+        output_type=pytesseract.Output.DICT,
+    )
+    lines: dict[tuple[int, int, int], list[int]] = {}
+    for i, word in enumerate(data["text"]):
+        if word.strip():
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            lines.setdefault(key, []).append(i)
+
+    blocks = []
+    scale = 2.0
+    for indices in lines.values():
+        indices.sort(key=lambda i: data["left"][i])
+        text = " ".join(data["text"][i].strip() for i in indices).strip()
+        if not text:
+            continue
+        x0 = min(data["left"][i] for i in indices) / scale
+        y0 = min(data["top"][i] for i in indices) / scale
+        x1 = max(data["left"][i] + data["width"][i] for i in indices) / scale
+        y1 = max(data["top"][i] + data["height"][i] for i in indices) / scale
+        blocks.append({
+            "id": f"p{page.number + 1}-b{len(blocks) + 1}",
+            "page": page.number + 1,
+            "text": text,
+            "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
+            "font_size": round(max(6, min(18, (y1 - y0) * 0.78)), 2),
+            "font": "Helvetica",
+            "source": "ocr",
+        })
+    return blocks
+
+
+@router.post("/analyze")
+async def analyze_editable_pdf(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(415, "Selecciona un archivo PDF.")
+    raw = await file.read()
+    try:
+        pdf = fitz.open(stream=raw, filetype="pdf")
+        pages = []
+        total = 0
+        for page in pdf:
+            blocks = _native_blocks(page)
+            source = "pdf"
+            if not blocks:
+                blocks = _ocr_blocks(page)
+                source = "ocr"
+            for block in blocks:
+                block["source"] = source
+            total += len(blocks)
+            pages.append({
+                "page": page.number + 1,
+                "width": round(page.rect.width, 2),
+                "height": round(page.rect.height, 2),
+                "source": source,
+                "blocks": blocks,
+            })
+        if total == 0:
+            raise HTTPException(422, "No se encontró texto editable en el PDF.")
+        return {
+            "filename": file.filename,
+            "page_count": len(pdf),
+            "block_count": total,
+            "pages": pages,
+            "mode": "positioned-text",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"No se pudo analizar el PDF: {exc}")
+
+
+@router.post("/export")
+async def export_editable_pdf(
+    file: UploadFile = File(...),
+    edits: str = Form(...),
+):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(415, "Selecciona un archivo PDF.")
+    try:
+        changes = json.loads(edits)
+        if not isinstance(changes, list):
+            raise ValueError("La lista de cambios no es válida.")
+        raw = await file.read()
+        pdf = fitz.open(stream=raw, filetype="pdf")
+        applied = 0
+        for change in changes:
+            page_number = int(change.get("page", 0)) - 1
+            text = str(change.get("text", ""))
+            bbox = change.get("bbox")
+            if page_number < 0 or page_number >= len(pdf) or not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            rect = fitz.Rect(*[float(v) for v in bbox])
+            page = pdf[page_number]
+            rect = rect & page.rect
+            if rect.is_empty or rect.is_infinite:
+                continue
+            # Slight padding hides anti-aliased edges while limiting impact on nearby rules.
+            pad = 0.7
+            cover = fitz.Rect(max(0, rect.x0-pad), max(0, rect.y0-pad),
+                              min(page.rect.width, rect.x1+pad), min(page.rect.height, rect.y1+pad))
+            page.add_redact_annot(cover, fill=(1, 1, 1))
+            page.apply_redactions(images=0, graphics=0)
+            if text.strip():
+                size = max(5.5, min(float(change.get("font_size", 10)), 30))
+                # Fit replacement inside the original text region; shrink if necessary.
+                result = page.insert_textbox(
+                    fitz.Rect(rect.x0, rect.y0-0.5, max(rect.x1, rect.x0+12), rect.y1+max(2, size*0.25)),
+                    text, fontname="helv", fontsize=size, color=(0, 0, 0),
+                    lineheight=1.0, overlay=True,
+                )
+                while result < 0 and size > 5.5:
+                    size -= 0.5
+                    result = page.insert_textbox(
+                        fitz.Rect(rect.x0, rect.y0-0.5, max(rect.x1, rect.x0+12), rect.y1+max(2, size*0.25)),
+                        text, fontname="helv", fontsize=size, color=(0, 0, 0),
+                        lineheight=1.0, overlay=True,
+                    )
+            applied += 1
+
+        output = io.BytesIO(pdf.tobytes(garbage=4, deflate=True))
+        pdf.close()
+        return StreamingResponse(
+            output,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="codex-pdf-editable.pdf"',
+                     "X-Edited-Blocks": str(applied)},
+        )
+    except Exception as exc:
+        raise HTTPException(400, f"No se pudo exportar el PDF editable: {exc}")
