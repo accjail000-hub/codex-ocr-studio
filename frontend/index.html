@@ -1,1 +1,44 @@
-<!doctype html><html lang="es"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/><title>Codex OCR Studio</title></head><body><div id="root"></div><script type="module" src="/src.jsx"></script></body></html>
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+  <meta name="theme-color" content="#0b111b"/>
+  <title>Codex OCR Studio</title>
+  <style>
+    html,body{margin:0;min-height:100%;background:#0b111b;color:#eaf0f7;font-family:system-ui,Arial}
+    #boot-status{min-height:100vh;display:grid;place-items:center;padding:28px;box-sizing:border-box;text-align:center}
+    #boot-status .panel{max-width:420px}
+    #boot-status strong{display:block;color:#c8f36b;font-size:22px;margin-bottom:12px}
+    #boot-status p{color:#a9b8ca;line-height:1.5;font-size:14px;overflow-wrap:anywhere}
+    #boot-error{color:#ffb4b4!important;text-align:left;white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div id="boot-status"><div class="panel"><strong>Codex OCR Studio</strong><p id="boot-message">Iniciando la aplicación…</p><p id="boot-error"></p></div></div>
+  </div>
+  <script>
+    (function(){
+      var message=document.getElementById('boot-message');
+      var errorBox=document.getElementById('boot-error');
+      function showError(label,error){
+        if(message) message.textContent='No se pudo iniciar la interfaz. Comparte esta pantalla con soporte.';
+        if(errorBox) errorBox.textContent=label+': '+(error&&error.message?error.message:String(error||'Error desconocido'));
+      }
+      window.addEventListener('error',function(event){showError('Error JavaScript',event.error||event.message);});
+      window.addEventListener('unhandledrejection',function(event){showError('Error asíncrono',event.reason);});
+      setTimeout(function(){
+        if(document.getElementById('boot-status')&&message){
+          message.textContent='La interfaz está tardando en iniciar. Cierra y vuelve a abrir la aplicación; si continúa, comparte esta pantalla.';
+        }
+      },10000);
+      window.__codexBootComplete=function(){
+        var status=document.getElementById('boot-status');
+        if(status) status.remove();
+      };
+    })();
+  </script>
+  <script type="module" src="./src.jsx"></script>
+</body>
+</html>
