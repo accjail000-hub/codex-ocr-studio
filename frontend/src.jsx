@@ -150,6 +150,8 @@ function App() {
     setFiles(previous => [...previous, ...valid]);
     setPreviews(previous => [...previous, ...valid.map(item => URL.createObjectURL(item))]);
     setText('');
+    setPdfBlocks([]);
+    setPdfEdits({});
     setStatus(valid.length === 1 ? 'Archivo añadido. Pulsa Reconocer texto.' : valid.length + ' archivos añadidos. Pulsa Reconocer texto.');
   }
 
@@ -194,6 +196,8 @@ function App() {
       return previous.filter((_, i) => i !== index);
     });
     setText('');
+    setPdfBlocks([]);
+    setPdfEdits({});
     setStatus('Página eliminada. Puedes continuar añadiendo documentos.');
   }
 
