@@ -18,6 +18,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/")
+def root():
+    return {"service": "Codex OCR Studio API", "status": "online", "health": "/health", "docs": "/docs"}
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "codex-ocr-studio", "features": ["image-ocr", "pdf-ocr", "pdf-to-docx", "pdf-to-xlsx", "edited-docx-export", "edited-xlsx-export"]}
