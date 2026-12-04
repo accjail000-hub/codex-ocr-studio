@@ -303,7 +303,7 @@ def _docx_add_ocr_layout(document, page):
         if right <= x or bottom <= y:
             continue
         if any(x >= tx and y >= ty and right <= tr and bottom <= tb
-               for tx, ty, tr, tb in table_regions):
+               for tx, ty, tr, tb, _existing in table_regions):
             continue
         table_regions.append((x, y, right, bottom, table))
     table_regions.sort(key=lambda item: (item[1], item[0]))
