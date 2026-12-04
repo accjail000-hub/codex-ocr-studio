@@ -91,13 +91,28 @@ async def analyze_editable_pdf(file: UploadFile = File(...)):
         pages = []
         total = 0
         for page in pdf:
-            blocks = _native_blocks(page)
-            source = "pdf"
-            if not blocks:
-                blocks = _ocr_blocks(page)
-                source = "ocr"
-            for block in blocks:
-                block["source"] = source
+            native_blocks = _native_blocks(page)
+            # OCR image-backed pages as well as text PDFs. This supports hybrid
+            # documents where headings are real PDF text but tables/forms are scans.
+            has_images = bool(page.get_images(full=True))
+            ocr_blocks = _ocr_blocks(page) if (has_images or not native_blocks) else []
+            blocks = list(native_blocks)
+            for ocr_block in ocr_blocks:
+                ocr_rect = fitz.Rect(*ocr_block["bbox"])
+                duplicate = False
+                for native in native_blocks:
+                    native_rect = fitz.Rect(*native["bbox"])
+                    intersection = ocr_rect & native_rect
+                    if not intersection.is_empty and intersection.get_area() / max(ocr_rect.get_area(), 1) > 0.45:
+                        duplicate = True
+                        break
+                if not duplicate:
+                    blocks.append(ocr_block)
+            blocks.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+            for index, block in enumerate(blocks, start=1):
+                block["id"] = f"p{page.number + 1}-b{index}"
+                block["source"] = "pdf" if block in native_blocks else "ocr"
+            source = "mixed" if native_blocks and ocr_blocks else ("pdf" if native_blocks else "ocr")
             total += len(blocks)
             pages.append({
                 "page": page.number + 1,
