@@ -75,14 +75,40 @@ function App() {
   }, []);
   const [files, setFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
+  const [pdfPreview, setPdfPreview] = useState('');
   const [text, setText] = useState('');
   const [format, setFormat] = useState('docx');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Toma una fotografía o adjunta un documento para comenzar.');
   const file = files[0] || null;
-  const preview = previews[0] || '';
+  const preview = isPdf ? pdfPreview : (previews[0] || '');
   const isPdf = !!file && (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
   const canExport = !!text.trim() && !busy;
+
+  useEffect(() => {
+    let objectUrl = '';
+    const first = files[0];
+    if (!first || !(first.type === 'application/pdf' || first.name.toLowerCase().endsWith('.pdf'))) {
+      setPdfPreview('');
+      return;
+    }
+    const loadPreview = async () => {
+      try {
+        const data = new FormData();
+        data.append('file', first, first.name || 'documento.pdf');
+        const response = await fetch(API_URL + '/api/pdf/preview?page=1', { method: 'POST', body: data });
+        const blob = await responseBlob(response);
+        objectUrl = URL.createObjectURL(blob);
+        setPdfPreview(objectUrl);
+      } catch (error) {
+        setPdfPreview('');
+        setStatus('No se pudo mostrar la vista previa del PDF: ' + (error.message || 'Error'));
+      }
+    };
+    loadPreview();
+    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [files]);
+
 
   function addFiles(selectedFiles) {
     const incoming = Array.from(selectedFiles || []);
@@ -174,17 +200,20 @@ function App() {
   }
 
   async function convert() {
-    if (!file || busy || files.length !== 1 || !isPdf) return;
+    if (!files.length || busy) return;
     setBusy(true);
-    setStatus('Convirtiendo PDF a ' + format.toUpperCase() + '…');
-    const data = new FormData(); data.append('file', file, file.name || 'documento.pdf');
+    setStatus('Reconstruyendo ' + files.length + ' archivo(s) en ' + format.toUpperCase() + '…');
+    const data = new FormData();
+    files.forEach(item => data.append('files', item, item.name || 'documento'));
     try {
-      const response = await fetch(API_URL + '/api/convert/pdf?format=' + format, { method: 'POST', body: data });
+      const response = await fetch(API_URL + '/api/convert/files?format=' + format, { method: 'POST', body: data });
       const blob = await responseBlob(response);
-      const filename = format === 'docx' ? 'codex-documento-editable.docx' : 'codex-documento-editable.xlsx';
-      setStatus('Conversión completada. ' + await downloadBlob(blob, filename));
-    } catch (error) { setStatus('Error de conversión/descarga: ' + error.message); }
-    finally { setBusy(false); }
+      const filename = format === 'docx' ? 'codex-documento-convertido.docx' : 'codex-documento-convertido.xlsx';
+      const message = await downloadBlob(blob, filename);
+      setStatus('Conversión completada. ' + message);
+    } catch (error) {
+      setStatus('Error de conversión/descarga: ' + (error.message || 'No se pudo generar el archivo.'));
+    } finally { setBusy(false); }
   }
 
   async function exportEdited(target) {
@@ -229,17 +258,17 @@ function App() {
           <button type="button" className="add-page" disabled={busy} onClick={takePhoto}><Plus size={16}/> Añadir otra página con cámara</button>
         </div>}
         <button className="primary" disabled={!files.length || busy} onClick={recognize}>{busy ? 'Procesando…' : 'Reconocer documento'}</button>
-        <div className="convert-panel"><h4>Convertir PDF</h4><p>Reconstruye el contenido en un formato que puedas editar.</p>
+        <div className="convert-panel"><h4>Convertir PDF o imágenes</h4><p>Convierte los archivos seleccionados, incluidos documentos fotografiados, a Word o Excel editable.</p>
           <div className="format-options">
             <button type="button" className={format === 'docx' ? 'format active' : 'format'} onClick={() => setFormat('docx')}><FileText size={18}/> Word</button>
             <button type="button" className={format === 'xlsx' ? 'format active' : 'format'} onClick={() => setFormat('xlsx')}><FileSpreadsheet size={18}/> Excel</button>
           </div>
-          <button className="convert" disabled={!isPdf || files.length !== 1 || busy} onClick={convert}>Convertir y descargar PDF</button>
+          <button className="convert" disabled={!files.length || busy} onClick={convert}>{`Convertir y descargar ${format.toUpperCase()}`}</button></button>
         </div>
         <p className="status" aria-live="polite">{status}</p>
       </aside>
       <article><h3>02 / VISTA Y EDICIÓN</h3>
-        <div className="preview">{preview ? (isPdf ? <iframe title="Vista previa PDF" src={preview}/> : <img src={preview} alt="Documento fotografiado o seleccionado"/>) : 'La vista previa aparecerá aquí'}</div>
+        <div className="preview">{preview ? <img src={preview} alt={isPdf ? 'Primera página del PDF' : 'Documento fotografiado o seleccionado'}/> : 'La vista previa aparecerá aquí'}</div>
         <textarea value={text} onChange={event => setText(event.target.value)} placeholder="El texto reconocido aparecerá aquí…"/>
         <div className="edited-exports">
           <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word</button>
