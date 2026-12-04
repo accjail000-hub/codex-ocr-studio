@@ -118,6 +118,10 @@ function App() {
   const [text, setText] = useState('');
   const [pdfBlocks, setPdfBlocks] = useState([]);
   const [pdfEdits, setPdfEdits] = useState({});
+  const [pdfPageCount, setPdfPageCount] = useState(1);
+  const [currentPdfPage, setCurrentPdfPage] = useState(1);
+  const [pdfPageSize, setPdfPageSize] = useState({ width: 612, height: 792 });
+  const [activePdfBlockId, setActivePdfBlockId] = useState('');
   const [format, setFormat] = useState('docx');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Toma una fotografía o adjunta un documento para comenzar.');
@@ -138,7 +142,7 @@ function App() {
       try {
         const data = new FormData();
         data.append('file', first, first.name || 'documento.pdf');
-        const response = await fetch(API_URL + '/api/pdf/preview?page=1', { method: 'POST', body: data });
+        const response = await fetch(API_URL + '/api/pdf/preview?page=' + currentPdfPage, { method: 'POST', body: data });
         const blob = await responseBlob(response);
         objectUrl = URL.createObjectURL(blob);
         setPdfPreview(objectUrl);
@@ -149,7 +153,7 @@ function App() {
     };
     loadPreview();
     return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [files]);
+  }, [files, currentPdfPage]);
 
 
   function addFiles(selectedFiles) {
@@ -162,6 +166,9 @@ function App() {
     setText('');
     setPdfBlocks([]);
     setPdfEdits({});
+    setPdfPageCount(1);
+    setCurrentPdfPage(1);
+    setActivePdfBlockId('');
     setStatus(valid.length === 1 ? 'Archivo añadido. Pulsa Reconocer texto.' : valid.length + ' archivos añadidos. Pulsa Reconocer texto.');
   }
 
@@ -208,6 +215,9 @@ function App() {
     setText('');
     setPdfBlocks([]);
     setPdfEdits({});
+    setPdfPageCount(1);
+    setCurrentPdfPage(1);
+    setActivePdfBlockId('');
     setStatus('Página eliminada. Puedes continuar añadiendo documentos.');
   }
 
@@ -272,9 +282,15 @@ function App() {
         throw new Error(message);
       }
       const result = await response.json();
-      setPdfBlocks(result.pages.flatMap(page => page.blocks || []));
+      const allBlocks = result.pages.flatMap(page => page.blocks || []);
+      setPdfBlocks(allBlocks);
       setPdfEdits({});
-      setStatus('Análisis listo: ' + result.block_count + ' bloques de texto en ' + result.page_count + ' página(s). Edita los campos y exporta el PDF.');
+      setPdfPageCount(result.page_count || 1);
+      setCurrentPdfPage(1);
+      const firstPage = result.pages[0];
+      if (firstPage) setPdfPageSize({ width: firstPage.width, height: firstPage.height });
+      setActivePdfBlockId(allBlocks[0]?.id || '');
+      setStatus('Análisis listo: ' + result.block_count + ' campos detectados en ' + result.page_count + ' página(s). Toca un recuadro del documento o selecciona un campo para editarlo.');
     } catch (error) {
       setStatus('Error al analizar PDF: ' + (error.message || 'Error'));
     } finally { setBusy(false); }
@@ -376,12 +392,34 @@ function App() {
         <p className="status" aria-live="polite">{status}</p>
       </aside>
       <article><h3>02 / VISTA Y EDICIÓN</h3>
-        <div className="preview">{preview ? <img src={preview} alt={isPdf ? 'Primera página del PDF' : 'Documento fotografiado o seleccionado'}/> : 'La vista previa aparecerá aquí'}</div>
+        {isPdf && preview ? <div className="pdf-viewer">
+          <div className="pdf-page-toolbar">
+            <button type="button" disabled={currentPdfPage <= 1 || busy} onClick={() => setCurrentPdfPage(page => Math.max(1, page - 1))}>‹ Anterior</button>
+            <span>Página {currentPdfPage} de {pdfPageCount}</span>
+            <button type="button" disabled={currentPdfPage >= pdfPageCount || busy} onClick={() => setCurrentPdfPage(page => Math.min(pdfPageCount, page + 1))}>Siguiente ›</button>
+          </div>
+          <div className="pdf-page-frame" style={{ aspectRatio: pdfPageSize.width + ' / ' + pdfPageSize.height }}>
+            <img src={preview} alt={'Página ' + currentPdfPage + ' del PDF original'}/>
+            {pdfBlocks.filter(block => block.page === currentPdfPage).map(block => {
+              const [x0, y0, x1, y1] = block.bbox;
+              const selected = activePdfBlockId === block.id;
+              return <button type="button" key={block.id}
+                className={selected ? 'pdf-hitbox selected' : 'pdf-hitbox'}
+                style={{ left: (x0 / pdfPageSize.width * 100) + '%', top: (y0 / pdfPageSize.height * 100) + '%', width: ((x1 - x0) / pdfPageSize.width * 100) + '%', height: ((y1 - y0) / pdfPageSize.height * 100) + '%' }}
+                aria-label={'Editar: ' + block.text}
+                title={block.text}
+                onClick={() => setActivePdfBlockId(block.id)}
+              />
+            })}
+          </div>
+          {pdfBlocks.length > 0 && <p className="pdf-canvas-help">Toca un recuadro azul sobre el documento para seleccionar el texto que deseas modificar.</p>}
+        </div> : <div className="preview">{preview ? <img src={preview} alt="Documento fotografiado o seleccionado"/> : 'La vista previa aparecerá aquí'}</div>}
         {pdfBlocks.length > 0 && <div className="pdf-block-editor">
-          <div className="pdf-block-heading"><b>03 / EDICIÓN SOBRE EL PDF ORIGINAL</b><small>{pdfBlocks.length} bloques · {changedPdfBlocks.length} modificados</small></div>
-          {pdfBlocks.map((block, index) => <label className="pdf-block" key={block.id}>
-            <span>Pág. {block.page} · Bloque {index + 1} · {block.source === 'ocr' ? 'OCR' : 'Texto PDF'}</span>
+          <div className="pdf-block-heading"><b>03 / EDITOR DE TEXTO DEL PDF</b><small>{pdfBlocks.length} campos detectados · {changedPdfBlocks.length} modificados</small></div>
+          {pdfBlocks.filter(block => block.page === currentPdfPage).map((block, index) => <label className={activePdfBlockId === block.id ? 'pdf-block selected' : 'pdf-block'} key={block.id} onClick={() => setActivePdfBlockId(block.id)}>
+            <span>Pág. {block.page} · Campo {index + 1} · {block.source === 'ocr' ? 'OCR' : 'Texto PDF'}</span>
             <textarea rows={2} value={pdfEdits[block.id] ?? block.text}
+              onFocus={() => setActivePdfBlockId(block.id)}
               onChange={event => setPdfEdits(previous => ({ ...previous, [block.id]: event.target.value }))}
             />
           </label>)}
