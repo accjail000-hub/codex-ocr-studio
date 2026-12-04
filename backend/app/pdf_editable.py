@@ -168,9 +168,10 @@ async def export_editable_pdf(
                 replacements.append((rect, replacement, size))
 
             if replacements:
-                # images=2 blanks only pixels inside each redaction rectangle.
-                # images=1 removes an entire intersecting scan image, leaving a blank page.
-                page.apply_redactions(images=2, graphics=0, text=0)
+                # images=0 leaves embedded images untouched. This PDF uses a full-page
+                # background image for its patterned paper, so modifying image
+                # pixels corrupts or removes the page artwork. Redact text only.
+                page.apply_redactions(images=0, graphics=0, text=0)
 
             for rect, replacement, size in replacements:
                 if replacement.strip():
