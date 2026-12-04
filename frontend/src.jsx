@@ -191,7 +191,7 @@ function App() {
             const rows = Array.isArray(table.rows) ? table.rows : [];
             if (!rows.length) return '';
             const width = Math.max(...rows.map(row => row.length));
-            return '[Tabla ' + (tableIndex + 1) + ']\\n' + rows.map(row =>
+            return '[Tabla ' + (tableIndex + 1) + ']\n' + rows.map(row =>
               '| ' + Array.from({ length: width }, (_, column) => String(row[column] || '').replaceAll('|', '/')).join(' | ') + ' |'
             ).join('\n');
           }).filter(Boolean).join('\n\n');
