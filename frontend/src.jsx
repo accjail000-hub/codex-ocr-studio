@@ -74,6 +74,38 @@ function App() {
     }
   }
 
+  async function exportEdited(target) {
+    if (!text.trim()) return;
+    setBusy(true);
+    setStatus('Generando archivo editable ' + target.toUpperCase() + '…');
+    try {
+      const response = await fetch(api + '/api/export/' + target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, title: file?.name || 'Documento editado' })
+      });
+      if (!response.ok) {
+        let message = 'No se pudo generar el archivo';
+        try { message = (await response.json()).detail || message; } catch {}
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = target === 'docx' ? 'codex-documento-editado.docx' : 'codex-documento-editado.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setStatus('Archivo ' + target.toUpperCase() + ' generado con el texto que editaste.');
+    } catch (error) {
+      setStatus('Error al exportar: ' + error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function exportText() {
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
     const link = document.createElement('a');
@@ -104,7 +136,11 @@ function App() {
       <article><h3>02 / VISTA Y EDICIÓN</h3>
         <div className="preview">{preview ? (isPdf ? <iframe title="Vista previa PDF" src={preview}/> : <img src={preview} alt="Documento seleccionado"/>) : 'La vista previa aparecerá aquí'}</div>
         <textarea value={text} onChange={event => setText(event.target.value)} placeholder="El texto reconocido de la imagen o PDF aparecerá aquí…"/>
-        <button className="export" disabled={!text} onClick={exportText}><Download size={16}/> Exportar TXT</button>
+        <div className="edited-exports">
+          <button className="export" disabled={!text || busy} onClick={() => exportEdited('docx')}><FileText size={16}/> Word editable</button>
+          <button className="export" disabled={!text || busy} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Excel editable</button>
+          <button className="export secondary" disabled={!text} onClick={exportText}><Download size={16}/> TXT</button>
+        </div>
         <p className="hint">La conversión conserva la estructura que pueda detectarse. Los PDF escaneados pueden requerir correcciones manuales tras el OCR.</p>
       </article>
     </section>
