@@ -20,7 +20,7 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "codex-ocr-studio", "features": ["image-ocr", "pdf-ocr", "pdf-to-docx", "pdf-to-xlsx"]}
+    return {"status": "ok", "service": "codex-ocr-studio", "features": ["image-ocr", "pdf-ocr", "pdf-to-docx", "pdf-to-xlsx", "edited-docx-export", "edited-xlsx-export"]}
 
 @app.post("/api/ocr/image")
 async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
