@@ -151,7 +151,7 @@ async def export_editable_pdf(
             cover = fitz.Rect(max(0, rect.x0-pad), max(0, rect.y0-pad),
                               min(page.rect.width, rect.x1+pad), min(page.rect.height, rect.y1+pad))
             page.add_redact_annot(cover, fill=(1, 1, 1))
-            page.apply_redactions(images=0, graphics=0)
+            page.apply_redactions(images=1, graphics=0)
             if text.strip():
                 size = max(5.5, min(float(change.get("font_size", 10)), 30))
                 # Fit replacement inside the original text region; shrink if necessary.
