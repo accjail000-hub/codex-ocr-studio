@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
 import { Camera, ScanText, Upload, Download, FileText, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
 import './style.css';
 
@@ -21,9 +20,13 @@ function blobToBase64(blob) {
 async function downloadBlob(blob, filename) {
   if (Capacitor.isNativePlatform()) {
     const base64 = await blobToBase64(blob);
-    const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache, recursive: true });
-    await Share.share({ title: 'Descargar ' + filename, text: 'Archivo generado por Codex OCR Studio', url: saved.uri, dialogTitle: 'Guardar o compartir archivo' });
-    return 'Archivo preparado. Usa el menú para guardarlo o compartirlo.';
+    const saved = await Filesystem.writeFile({
+      path: 'Codex OCR Studio/' + filename,
+      data: base64,
+      directory: Directory.Documents,
+      recursive: true
+    });
+    return 'Archivo guardado en Documentos/Codex OCR Studio: ' + filename;
   }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -239,11 +242,11 @@ function App() {
         <div className="preview">{preview ? (isPdf ? <iframe title="Vista previa PDF" src={preview}/> : <img src={preview} alt="Documento fotografiado o seleccionado"/>) : 'La vista previa aparecerá aquí'}</div>
         <textarea value={text} onChange={event => setText(event.target.value)} placeholder="El texto reconocido aparecerá aquí…"/>
         <div className="edited-exports">
-          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Word editable</button>
-          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Excel editable</button>
-          <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> TXT</button>
+          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('docx')}><FileText size={16}/> Descargar Word</button>
+          <button type="button" className="export" disabled={!canExport} onClick={() => exportEdited('xlsx')}><FileSpreadsheet size={16}/> Descargar Excel</button>
+          <button type="button" className="export secondary" disabled={!canExport} onClick={exportText}><Download size={16}/> Descargar TXT</button>
         </div>
-        <p className="hint">Puedes fotografiar varias páginas consecutivas. Corrige el texto antes de exportar; en Android podrás guardar o compartir el archivo generado.</p>
+        <p className="hint">Puedes fotografiar varias páginas consecutivas. Corrige el texto y descarga los archivos. En Android se guardan en Documentos/Codex OCR Studio; en navegador se descargan normalmente.</p>
       </article>
     </section>
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
