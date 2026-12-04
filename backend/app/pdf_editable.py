@@ -150,6 +150,11 @@ async def export_editable_pdf(
         raw = await file.read()
         pdf = fitz.open(stream=raw, filetype="pdf")
         original_page_count = len(pdf)
+        pdf_page_snapshots = []
+        for original_page in pdf:
+            original_pix = original_page.get_pixmap(matrix=fitz.Matrix(0.5, 0.5), colorspace=fitz.csGRAY, alpha=False)
+            original_ink = sum(1 for value in original_pix.samples if value < 245) / max(len(original_pix.samples), 1)
+            pdf_page_snapshots.append(original_ink)
         grouped: dict[int, list[tuple[fitz.Rect, str, float]]] = defaultdict(list)
 
         for change in changes:
@@ -170,8 +175,11 @@ async def export_editable_pdf(
         for page_number, page_changes in grouped.items():
             page = pdf[page_number]
             replacements = []
-            # Queue all masks first and apply once per page. Applying redactions
-            # repeatedly can damage page resources and remove the scanned artwork.
+            # IMPORTANT: do not use apply_redactions() here. Some scanned PDFs
+            # consist of a single full-page image; redaction can flatten/remove
+            # page resources on certain PyMuPDF versions. Draw an opaque white
+            # overlay only inside each edited text box, keeping the original
+            # page image, vector artwork, and all untouched text intact.
             for rect, replacement, size in page_changes:
                 pad = 0.7
                 cover = fitz.Rect(
@@ -179,14 +187,11 @@ async def export_editable_pdf(
                     min(page.rect.width, rect.x1 + pad),
                     min(page.rect.height, rect.y1 + pad),
                 )
-                page.add_redact_annot(cover, fill=(1, 1, 1), cross_out=False)
+                page.draw_rect(
+                    cover, color=None, fill=(1, 1, 1), width=0,
+                    overlay=True,
+                )
                 replacements.append((rect, replacement, size))
-
-            if replacements:
-                # images=0 leaves embedded images untouched. This PDF uses a full-page
-                # background image for its patterned paper, so modifying image
-                # pixels corrupts or removes the page artwork. Redact text only.
-                page.apply_redactions(images=0, graphics=0, text=0)
 
             for rect, replacement, size in replacements:
                 if replacement.strip():
@@ -217,14 +222,22 @@ async def export_editable_pdf(
         output_bytes = pdf.tobytes(garbage=3, deflate=True)
         pdf.close()
 
-        # Validate the finished document before sending it to the phone.
+        # Validate page count and visible content before sending the file.
         check = fitz.open(stream=output_bytes, filetype="pdf")
         if len(check) != original_page_count:
             raise ValueError("La validación detectó un cambio inesperado en el número de páginas.")
         for index, check_page in enumerate(check):
-            pix = check_page.get_pixmap(matrix=fitz.Matrix(0.35, 0.35), alpha=False)
+            pix = check_page.get_pixmap(matrix=fitz.Matrix(0.5, 0.5), colorspace=fitz.csGRAY, alpha=False)
+            original_pix = pdf_page_snapshots[index]
             if not pix.samples or min(pix.samples) >= 250:
                 raise ValueError(f"La página {index + 1} quedó vacía; se canceló la descarga.")
+            current_ink = sum(1 for value in pix.samples if value < 245) / len(pix.samples)
+            original_ink = original_pix
+            if original_ink > 0.015 and current_ink < original_ink * 0.45:
+                raise ValueError(
+                    f"La página {index + 1} perdió demasiado contenido respecto del original. "
+                    "Se canceló la descarga para evitar un PDF en blanco."
+                )
         check.close()
 
         return StreamingResponse(
