@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
@@ -45,6 +45,10 @@ async function responseBlob(response) {
 }
 
 function App() {
+  useEffect(() => {
+    const boot = document.getElementById('boot-status');
+    if (boot) boot.remove();
+  }, []);
   const [files, setFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
   const [text, setText] = useState('');
@@ -221,9 +225,30 @@ function App() {
     <footer>© CodexDigital-Perú · OCR · DOCUMENTOS</footer>
   </main>;
 }
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error, info) {
+    console.error('Codex OCR Studio render error:', error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return <main style={{ minHeight: '100vh', padding: 28, boxSizing: 'border-box', background: '#0b111b', color: '#eaf0f7', fontFamily: 'system-ui,Arial' }}>
+        <h2 style={{ color: '#c8f36b' }}>Codex OCR Studio</h2>
+        <p>No se pudo iniciar la interfaz. Este es el error detectado:</p>
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: '#ffb4b4', background: '#121c2a', padding: 16, borderRadius: 10 }}>{String(this.state.error?.stack || this.state.error?.message || this.state.error)}</pre>
+      </main>;
+    }
+    return this.props.children;
+  }
+}
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error('No se encontró el contenedor principal de la aplicación (#root).');
 }
-createRoot(rootElement).render(<App />);
-if (window.__codexBootComplete) window.__codexBootComplete();
+createRoot(rootElement).render(<AppErrorBoundary><App /></AppErrorBoundary>);
