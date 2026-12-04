@@ -234,6 +234,144 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
         raise HTTPException(400, f"Conversión fallida: {e}")
 
 
+def _ocr_image_content(image: Image.Image):
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    image = prepare_camera_document(image_to_bytes(image))
+    if image.width < 1600:
+        scale = min(2.5, 1600 / max(image.width, 1))
+        image = image.resize((int(image.width * scale), int(image.height * scale)), Image.Resampling.LANCZOS)
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+    installed = set(pytesseract.get_languages(config=""))
+    language = "spa" if "spa" in installed else "eng"
+    data = pytesseract.image_to_data(gray, lang=language, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT)
+    words = [{"text": token.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
+              "width": int(data["width"][i]), "height": int(data["height"][i])}
+             for i, token in enumerate(data["text"]) if token.strip()]
+    text = pytesseract.image_to_string(gray, lang=language, config="--oem 3 --psm 6").strip()
+    tables = detect_table_grids(np.array(gray), words)
+    return text, tables
+
+
+def image_to_bytes(image: Image.Image):
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=95)
+    return output.getvalue()
+
+
+def _extract_upload_pages(filename: str, raw: bytes):
+    pages = []
+    if filename.lower().endswith(".pdf"):
+        pdf = fitz.open(stream=raw, filetype="pdf")
+        for page_index, page in enumerate(pdf, start=1):
+            text = page.get_text("text").strip()
+            tables = []
+            if not text or len(text) < 20:
+                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                text, tables = _ocr_image_content(image)
+            pages.append({"page": page_index, "text": text, "tables": tables})
+        return pages
+    image = Image.open(io.BytesIO(raw))
+    text, tables = _ocr_image_content(image)
+    return [{"page": 1, "text": text, "tables": tables}]
+
+
+@app.post("/api/pdf/preview")
+async def pdf_preview(file: UploadFile = File(...), page: int = Query(1, ge=1)):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(415, "Se requiere un archivo PDF.")
+    try:
+        pdf = fitz.open(stream=await file.read(), filetype="pdf")
+        if page > len(pdf):
+            raise HTTPException(404, "La página solicitada no existe.")
+        pix = pdf[page - 1].get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+        return StreamingResponse(io.BytesIO(pix.tobytes("png")), media_type="image/png")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"No se pudo generar la vista previa del PDF: {exc}")
+
+
+@app.post("/api/convert/files")
+async def convert_files(files: list[UploadFile] = File(...), format: str = Query("docx", pattern="^(docx|xlsx)$")):
+    if not files:
+        raise HTTPException(400, "Adjunta al menos un PDF o una imagen.")
+    try:
+        extracted = []
+        for upload in files:
+            filename = upload.filename or "documento"
+            raw = await upload.read()
+            if not (filename.lower().endswith(".pdf") or filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+                raise HTTPException(415, f"Formato no compatible: {filename}")
+            extracted.append((filename, _extract_upload_pages(filename, raw)))
+
+        output = io.BytesIO()
+        if format == "docx":
+            document = Document()
+            document.core_properties.title = "Documento convertido - Codex OCR Studio"
+            for file_index, (filename, pages) in enumerate(extracted):
+                if file_index:
+                    document.add_page_break()
+                document.add_heading(filename, level=1)
+                for page_index, page in enumerate(pages):
+                    if page_index:
+                        document.add_page_break()
+                    if len(pages) > 1:
+                        document.add_heading(f"Página {page['page']}", level=2)
+                    for line in page["text"].splitlines():
+                        if line.strip():
+                            document.add_paragraph(line.strip())
+                    for table_data in page["tables"]:
+                        rows = table_data.get("rows", [])
+                        if rows:
+                            table = document.add_table(rows=0, cols=max(len(row) for row in rows))
+                            table.style = "Table Grid"
+                            for row_data in rows:
+                                cells = table.add_row().cells
+                                for col, value in enumerate(row_data):
+                                    cells[col].text = value or ""
+            document.save(output)
+            filename = "codex-documento-convertido.docx"
+            mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        else:
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "Documento convertido"
+            row_index = 1
+            for filename, pages in extracted:
+                sheet.cell(row=row_index, column=1, value=filename)
+                row_index += 1
+                for page in pages:
+                    sheet.cell(row=row_index, column=1, value=f"Página {page['page']}")
+                    row_index += 1
+                    if page["tables"]:
+                        for table_data in page["tables"]:
+                            for table_row in table_data.get("rows", []):
+                                for col_index, value in enumerate(table_row, start=1):
+                                    sheet.cell(row=row_index, column=col_index, value=value or "")
+                                row_index += 1
+                    else:
+                        for line in page["text"].splitlines():
+                            if line.strip():
+                                cells = re.split(r"\\s{2,}|\\t|\\s*\\|\\s*", line.strip())
+                                for col_index, value in enumerate(cells, start=1):
+                                    sheet.cell(row=row_index, column=col_index, value=value)
+                                row_index += 1
+            for column_cells in sheet.columns:
+                letter = column_cells[0].column_letter
+                longest = max((len(str(cell.value or "")) for cell in column_cells), default=10)
+                sheet.column_dimensions[letter].width = min(max(longest + 2, 12), 48)
+            workbook.save(output)
+            filename = "codex-documento-convertido.xlsx"
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        output.seek(0)
+        return StreamingResponse(output, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"No se pudo convertir el documento: {exc}")
+
+
 class EditedDocument(BaseModel):
     text: str = Field(min_length=1, max_length=1000000)
     title: str = Field(default="Documento editado", max_length=200)
