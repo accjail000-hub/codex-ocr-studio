@@ -32,6 +32,12 @@ jobs:
           VITE_API_URL: https://codex-ocr-studio-api.onrender.com
       - run: npx cap add android
         working-directory: frontend
+      - name: Install native Android Save As plugin
+        run: |
+          APP_DIR="frontend/android/app/src/main/java/pe/codexdigital/ocrstudio"
+          mkdir -p "$APP_DIR"
+          cp frontend/android-native/DocumentSaverPlugin.java "$APP_DIR/DocumentSaverPlugin.java"
+          cp frontend/android-native/MainActivity.java "$APP_DIR/MainActivity.java"
       - run: npx cap sync android
         working-directory: frontend
       - uses: gradle/actions/setup-gradle@v4
