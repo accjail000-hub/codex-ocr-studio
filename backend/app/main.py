@@ -113,52 +113,59 @@ def detect_table_grids(gray, words):
 
 
 def _run_ocr_best(image: Image.Image):
+    # Fast path: one OCR pass for normal documents, with one fallback only
+    # when the first pass returns too little or low-confidence text.
     image = ImageOps.exif_transpose(image).convert("RGB")
     image = prepare_camera_document(image_to_bytes(image))
     if image.width < 1600:
-        scale = min(2.5, 1600 / max(image.width, 1))
+        scale = min(2.0, 1600 / max(image.width, 1))
         image = image.resize((int(image.width * scale), int(image.height * scale)), Image.Resampling.LANCZOS)
 
     gray = ImageOps.autocontrast(ImageOps.grayscale(image))
     gray_array = np.array(gray)
-    variants = [gray_array]
-    denoised = cv2.fastNlMeansDenoising(gray_array, None, 10, 7, 21)
-    variants.append(denoised)
-    adaptive = cv2.adaptiveThreshold(denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                     cv2.THRESH_BINARY, 31, 11)
-    variants.append(adaptive)
-
     installed = set(pytesseract.get_languages(config=""))
     language = "spa" if "spa" in installed else "eng"
-    best = None
-    for variant in variants:
-        candidate_image = Image.fromarray(variant)
-        for psm in (6, 11, 4):
-            config = f"--oem 3 --psm {psm}"
-            data = pytesseract.image_to_data(candidate_image, lang=language, config=config,
-                                             output_type=pytesseract.Output.DICT)
-            valid = [(token.strip(), float(data["conf"][i])) for i, token in enumerate(data["text"])
-                     if token.strip() and float(data["conf"][i]) >= 0]
-            if not valid:
-                continue
-            text = pytesseract.image_to_string(candidate_image, lang=language, config=config).strip()
-            if not text:
-                continue
-            confidence = sum(conf for _, conf in valid) / len(valid)
-            # Favor reliable text while preventing a long but noisy OCR result from winning.
-            score = confidence * min(len(" ".join(token for token, _ in valid)), 1200) ** 0.5
-            if best is None or score > best["score"]:
-                words = [{"text": data["text"][i].strip(), "x": int(data["left"][i]),
-                          "y": int(data["top"][i]), "width": int(data["width"][i]),
-                          "height": int(data["height"][i]), "confidence": float(data["conf"][i])}
-                         for i in range(len(data["text"])) if data["text"][i].strip()]
-                best = {"score": score, "text": text, "words": words}
 
-    if best is None:
+    def recognize(candidate: np.ndarray, psm: int):
+        config = f"--oem 3 --psm {psm}"
+        data = pytesseract.image_to_data(
+            Image.fromarray(candidate), lang=language, config=config,
+            output_type=pytesseract.Output.DICT
+        )
+        valid = [
+            (data["text"][i].strip(), float(data["conf"][i]))
+            for i in range(len(data["text"]))
+            if data["text"][i].strip() and float(data["conf"][i]) >= 0
+        ]
+        lines = group_ocr_lines(data)
+        text = "\\n".join(lines).strip()
+        confidence = sum(conf for _, conf in valid) / len(valid) if valid else 0
+        words = [
+            {"text": data["text"][i].strip(), "x": int(data["left"][i]),
+             "y": int(data["top"][i]), "width": int(data["width"][i]),
+             "height": int(data["height"][i]), "confidence": float(data["conf"][i])}
+            for i in range(len(data["text"])) if data["text"][i].strip()
+        ]
+        return text, words, confidence, len(valid)
+
+    text, words, confidence, count = recognize(gray_array, 6)
+
+    # Retry with adaptive threshold only if the primary result is weak.
+    if count < 8 or confidence < 42 or len(text) < 35:
+        denoised = cv2.medianBlur(gray_array, 3)
+        adaptive = cv2.adaptiveThreshold(
+            denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY, 31, 11
+        )
+        retry_text, retry_words, retry_confidence, retry_count = recognize(adaptive, 11)
+        if (retry_count, retry_confidence, len(retry_text)) > (count, confidence, len(text)):
+            text, words = retry_text, retry_words
+
+    if not text:
         return "", [], [], language
-    tables = detect_table_grids(gray_array, best["words"])
-    return best["text"], tables, best["words"], language
 
+    tables = detect_table_grids(gray_array, words)
+    return text, tables, words, language
 
 @app.post("/api/ocr/image")
 async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
