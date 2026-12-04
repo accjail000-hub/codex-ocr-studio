@@ -132,7 +132,7 @@ function App() {
   const changedPdfBlocks = pdfBlocks.filter(block => (pdfEdits[block.id] ?? block.text) !== block.text);
 
   useEffect(() => {
-    let objectUrl = '';
+    let cancelled = false;
     const first = files[0];
     if (!first || !(first.type === 'application/pdf' || first.name.toLowerCase().endsWith('.pdf'))) {
       setPdfPreview('');
@@ -144,15 +144,25 @@ function App() {
         data.append('file', first, first.name || 'documento.pdf');
         const response = await fetch(API_URL + '/api/pdf/preview?page=' + currentPdfPage, { method: 'POST', body: data });
         const blob = await responseBlob(response);
-        objectUrl = URL.createObjectURL(blob);
-        setPdfPreview(objectUrl);
+        if (blob.type !== 'image/png') throw new Error('El servidor no devolvió una imagen PNG válida.');
+        // Android WebView can intermittently fail to render blob: object URLs
+        // created from fetch responses. A data URL is more reliable in APK.
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('No se pudo cargar la imagen de la página.'));
+          reader.readAsDataURL(blob);
+        });
+        if (!cancelled) setPdfPreview(dataUrl);
       } catch (error) {
-        setPdfPreview('');
-        setStatus('No se pudo mostrar la vista previa del PDF: ' + (error.message || 'Error'));
+        if (!cancelled) {
+          setPdfPreview('');
+          setStatus('No se pudo mostrar la vista previa del PDF: ' + (error.message || 'Error'));
+        }
       }
     };
     loadPreview();
-    return () => { if (objectUrl) URL.revokeObjectURL(objectUrl); };
+    return () => { cancelled = true; };
   }, [files, currentPdfPage]);
 
 
@@ -399,7 +409,7 @@ function App() {
             <button type="button" disabled={currentPdfPage >= pdfPageCount || busy} onClick={() => setCurrentPdfPage(page => Math.min(pdfPageCount, page + 1))}>Siguiente ›</button>
           </div>
           <div className="pdf-page-frame" style={{ aspectRatio: pdfPageSize.width + ' / ' + pdfPageSize.height }}>
-            <img src={preview} alt={'Página ' + currentPdfPage + ' del PDF original'}/>
+            <img src={preview} alt={'Página ' + currentPdfPage + ' del PDF original'} onError={() => setStatus('La imagen de la página no pudo mostrarse en este dispositivo. Vuelve a cargar el PDF.')}/>
             {pdfBlocks.filter(block => block.page === currentPdfPage).map(block => {
               const [x0, y0, x1, y1] = block.bbox;
               const selected = activePdfBlockId === block.id;
