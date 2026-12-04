@@ -1,12 +1,13 @@
 """Layout-preserving PDF text editing endpoints for Codex OCR Studio.
 
-The original PDF page remains the background. Text is extracted as positioned
-blocks (native PDF text when available, OCR otherwise), then only edited
-regions are covered and replacement text is written back at the same location.
+The original page artwork is preserved. OCR/native text blocks are redacted
+locally and replacements are written at the same coordinates. For scanned
+PDFs, redaction must blank only the intersecting image pixels; removing the
+whole image makes the exported page appear completely white.
 """
 import io
 import json
-import re
+from collections import defaultdict
 from typing import Any
 
 import fitz
@@ -59,16 +60,15 @@ def _ocr_blocks(page: fitz.Page) -> list[dict[str, Any]]:
             lines.setdefault(key, []).append(i)
 
     blocks = []
-    scale = 2.0
     for indices in lines.values():
         indices.sort(key=lambda i: data["left"][i])
         text = " ".join(data["text"][i].strip() for i in indices).strip()
         if not text:
             continue
-        x0 = min(data["left"][i] for i in indices) / scale
-        y0 = min(data["top"][i] for i in indices) / scale
-        x1 = max(data["left"][i] + data["width"][i] for i in indices) / scale
-        y1 = max(data["top"][i] + data["height"][i] for i in indices) / scale
+        x0 = min(data["left"][i] for i in indices) / 2
+        y0 = min(data["top"][i] for i in indices) / 2
+        x1 = max(data["left"][i] + data["width"][i] for i in indices) / 2
+        y1 = max(data["top"][i] + data["height"][i] for i in indices) / 2
         blocks.append({
             "id": f"p{page.number + 1}-b{len(blocks) + 1}",
             "page": page.number + 1,
@@ -134,10 +134,11 @@ async def export_editable_pdf(
             raise ValueError("La lista de cambios no es válida.")
         raw = await file.read()
         pdf = fitz.open(stream=raw, filetype="pdf")
-        applied = 0
+        original_page_count = len(pdf)
+        grouped: dict[int, list[tuple[fitz.Rect, str, float]]] = defaultdict(list)
+
         for change in changes:
             page_number = int(change.get("page", 0)) - 1
-            text = str(change.get("text", ""))
             bbox = change.get("bbox")
             if page_number < 0 or page_number >= len(pdf) or not isinstance(bbox, list) or len(bbox) != 4:
                 continue
@@ -146,36 +147,78 @@ async def export_editable_pdf(
             rect = rect & page.rect
             if rect.is_empty or rect.is_infinite:
                 continue
-            # Slight padding hides anti-aliased edges while limiting impact on nearby rules.
-            pad = 0.7
-            cover = fitz.Rect(max(0, rect.x0-pad), max(0, rect.y0-pad),
-                              min(page.rect.width, rect.x1+pad), min(page.rect.height, rect.y1+pad))
-            page.add_redact_annot(cover, fill=(1, 1, 1))
-            page.apply_redactions(images=1, graphics=0)
-            if text.strip():
-                size = max(5.5, min(float(change.get("font_size", 10)), 30))
-                # Fit replacement inside the original text region; shrink if necessary.
-                result = page.insert_textbox(
-                    fitz.Rect(rect.x0, rect.y0-0.5, max(rect.x1, rect.x0+12), rect.y1+max(2, size*0.25)),
-                    text, fontname="helv", fontsize=size, color=(0, 0, 0),
-                    lineheight=1.0, overlay=True,
+            replacement = str(change.get("text", ""))
+            size = max(5.5, min(float(change.get("font_size", 10)), 30))
+            grouped[page_number].append((rect, replacement, size))
+
+        applied = 0
+        for page_number, page_changes in grouped.items():
+            page = pdf[page_number]
+            replacements = []
+            # Queue all masks first and apply once per page. Applying redactions
+            # repeatedly can damage page resources and remove the scanned artwork.
+            for rect, replacement, size in page_changes:
+                pad = 0.7
+                cover = fitz.Rect(
+                    max(0, rect.x0 - pad), max(0, rect.y0 - pad),
+                    min(page.rect.width, rect.x1 + pad),
+                    min(page.rect.height, rect.y1 + pad),
                 )
-                while result < 0 and size > 5.5:
-                    size -= 0.5
+                page.add_redact_annot(cover, fill=(1, 1, 1), cross_out=False)
+                replacements.append((rect, replacement, size))
+
+            if replacements:
+                # images=2 blanks only pixels inside each redaction rectangle.
+                # images=1 removes an entire intersecting scan image, leaving a blank page.
+                page.apply_redactions(images=2, graphics=0, text=0)
+
+            for rect, replacement, size in replacements:
+                if replacement.strip():
+                    text_box = fitz.Rect(
+                        rect.x0, max(0, rect.y0 - 0.5),
+                        min(page.rect.width, max(rect.x1, rect.x0 + 12)),
+                        min(page.rect.height, rect.y1 + max(2, size * 0.25)),
+                    )
                     result = page.insert_textbox(
-                        fitz.Rect(rect.x0, rect.y0-0.5, max(rect.x1, rect.x0+12), rect.y1+max(2, size*0.25)),
-                        text, fontname="helv", fontsize=size, color=(0, 0, 0),
+                        text_box, replacement, fontname="helv",
+                        fontsize=size, color=(0, 0, 0),
                         lineheight=1.0, overlay=True,
                     )
-            applied += 1
+                    while result < 0 and size > 5.5:
+                        size = max(5.5, size - 0.5)
+                        result = page.insert_textbox(
+                            text_box, replacement, fontname="helv",
+                            fontsize=size, color=(0, 0, 0),
+                            lineheight=1.0, overlay=True,
+                        )
+                    if result < 0:
+                        raise ValueError(
+                            f"El texto editado no cabe en el espacio original de la página {page_number + 1}. "
+                            "Reduce la longitud del texto y vuelve a intentarlo."
+                        )
+                applied += 1
 
-        output = io.BytesIO(pdf.tobytes(garbage=4, deflate=True))
+        output_bytes = pdf.tobytes(garbage=3, deflate=True)
         pdf.close()
+
+        # Validate the finished document before sending it to the phone.
+        check = fitz.open(stream=output_bytes, filetype="pdf")
+        if len(check) != original_page_count:
+            raise ValueError("La validación detectó un cambio inesperado en el número de páginas.")
+        for index, check_page in enumerate(check):
+            pix = check_page.get_pixmap(matrix=fitz.Matrix(0.35, 0.35), alpha=False)
+            if not pix.samples or not any(pix.samples):
+                raise ValueError(f"La página {index + 1} quedó vacía; se canceló la descarga.")
+        check.close()
+
         return StreamingResponse(
-            output,
+            io.BytesIO(output_bytes),
             media_type="application/pdf",
-            headers={"Content-Disposition": 'attachment; filename="codex-pdf-editable.pdf"',
-                     "X-Edited-Blocks": str(applied)},
+            headers={
+                "Content-Disposition": 'attachment; filename="codex-pdf-editable.pdf"',
+                "X-Edited-Blocks": str(applied),
+                "X-PDF-Validated": "true",
+            },
         )
     except Exception as exc:
         raise HTTPException(400, f"No se pudo exportar el PDF editable: {exc}")
