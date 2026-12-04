@@ -7,6 +7,8 @@ whole image makes the exported page appear completely white.
 """
 import io
 import json
+import base64
+import hashlib
 from collections import defaultdict
 from typing import Any
 
@@ -219,7 +221,7 @@ async def export_editable_pdf(
                         )
                 applied += 1
 
-        output_bytes = pdf.tobytes(garbage=3, deflate=True)
+        output_bytes = pdf.tobytes(garbage=0, deflate=False)
         pdf.close()
 
         # Validate page count and visible content before sending the file.
@@ -240,14 +242,18 @@ async def export_editable_pdf(
                 )
         check.close()
 
-        return StreamingResponse(
-            io.BytesIO(output_bytes),
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": 'attachment; filename="codex-pdf-editable.pdf"',
-                "X-Edited-Blocks": str(applied),
-                "X-PDF-Validated": "true",
-            },
-        )
+        # Send PDF bytes as Base64 JSON. This avoids any UTF-8 conversion of
+        # arbitrary binary bytes in Android WebView / bridge transport.
+        return {
+            "filename": "codex-pdf-editable.pdf",
+            "mime": "application/pdf",
+            "size": len(output_bytes),
+            "sha256": hashlib.sha256(output_bytes).hexdigest(),
+            "data": base64.b64encode(output_bytes).decode("ascii"),
+            "container": "base64",
+            "integrity": "verified",
+            "edited_blocks": applied,
+            "page_count": original_page_count,
+        }
     except Exception as exc:
         raise HTTPException(400, f"No se pudo exportar el PDF editable: {exc}")
