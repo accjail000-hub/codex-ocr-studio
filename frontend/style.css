@@ -10,3 +10,12 @@
 .page-item button{border:0;background:transparent;color:#e5a0a0;padding:6px}
 .add-page{width:100%;display:flex;align-items:center;justify-content:center;gap:6px;margin-top:8px;padding:9px;border:1px dashed #526a42;border-radius:8px;background:transparent;color:#c8f36b}
 @media(max-width:420px){.capture-actions{grid-template-columns:1fr}.camera-button,.attach-button{min-height:50px}}
+
+.pdf-edit-panel{border-color:#536b3e;background:#111d1b}
+.pdf-note{display:block;margin-top:10px;line-height:1.5;letter-spacing:0}
+.pdf-block-editor{margin:16px 0;padding:14px;background:#0d1521;border:1px solid #3b5364;border-radius:12px}
+.pdf-block-heading{display:flex;flex-direction:column;gap:5px;margin-bottom:12px;color:#c8f36b;font-size:12px}
+.pdf-block-heading small{letter-spacing:0;font-size:11px}
+.pdf-block{display:block;margin:10px 0;padding:10px;border:1px solid #29384b;border-radius:9px;background:#121c2a}
+.pdf-block span{display:block;margin-bottom:6px;color:#8c9db2;font-size:11px;letter-spacing:.3px}
+.pdf-block textarea{height:auto;min-height:54px;margin:0;resize:vertical;font-size:13px;line-height:1.45}
