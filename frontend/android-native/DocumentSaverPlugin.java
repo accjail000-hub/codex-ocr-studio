@@ -150,6 +150,17 @@ public class DocumentSaverPlugin extends Plugin {
         return value.toString();
     }
 
+
+    @PluginMethod
+    public synchronized void cancelSave(PluginCall call) {
+        closePending();
+        destination = null;
+        expectedSha256 = null;
+        expectedSize = 0;
+        writtenBytes = 0;
+        call.resolve();
+    }
+
     private void closePending() {
         try { if (pendingOutput != null) pendingOutput.close(); } catch (Exception ignored) {}
         pendingOutput = null;
