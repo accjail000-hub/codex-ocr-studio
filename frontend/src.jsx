@@ -31,7 +31,7 @@ async function downloadBlob(blob, filename) {
       ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       : filename.toLowerCase().endsWith('.xlsx')
         ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        : 'text/plain';
+        : filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'text/plain';
     const result = await DocumentSaver.saveDocument({
       filename, mimeType, data: payload.data,
       expectedSha256: payload.sha256, expectedSize: payload.size
@@ -106,6 +106,8 @@ function App() {
   const [previews, setPreviews] = useState([]);
   const [pdfPreview, setPdfPreview] = useState('');
   const [text, setText] = useState('');
+  const [pdfBlocks, setPdfBlocks] = useState([]);
+  const [pdfEdits, setPdfEdits] = useState({});
   const [format, setFormat] = useState('docx');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Toma una fotografía o adjunta un documento para comenzar.');
@@ -113,6 +115,7 @@ function App() {
   const isPdf = !!file && (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
   const preview = isPdf ? pdfPreview : (previews[0] || '');
   const canExport = !!text.trim() && !busy;
+  const changedPdfBlocks = pdfBlocks.filter(block => (pdfEdits[block.id] ?? block.text) !== block.text);
 
   useEffect(() => {
     let objectUrl = '';
@@ -241,6 +244,48 @@ function App() {
     }
   }
 
+  async function analyzeEditablePdf() {
+    if (!isPdf || !file || busy) return;
+    setBusy(true);
+    setStatus('Analizando posiciones de texto y estructura del PDF…');
+    try {
+      const data = new FormData();
+      data.append('file', file, file.name);
+      const response = await fetch(API_URL + '/api/pdf/editable/analyze', { method: 'POST', body: data });
+      if (!response.ok) {
+        let message = 'No se pudo analizar el PDF';
+        try { message = (await response.json()).detail || message; } catch {}
+        throw new Error(message);
+      }
+      const result = await response.json();
+      setPdfBlocks(result.pages.flatMap(page => page.blocks || []));
+      setPdfEdits({});
+      setStatus('Análisis listo: ' + result.block_count + ' bloques de texto en ' + result.page_count + ' página(s). Edita los campos y exporta el PDF.');
+    } catch (error) {
+      setStatus('Error al analizar PDF: ' + (error.message || 'Error'));
+    } finally { setBusy(false); }
+  }
+
+  async function exportEditablePdf() {
+    if (!file || !changedPdfBlocks.length || busy) return;
+    setBusy(true);
+    setStatus('Aplicando ' + changedPdfBlocks.length + ' cambio(s) sobre el diseño original…');
+    try {
+      const data = new FormData();
+      data.append('file', file, file.name);
+      data.append('edits', JSON.stringify(changedPdfBlocks.map(block => ({
+        id: block.id, page: block.page, bbox: block.bbox, font_size: block.font_size,
+        text: pdfEdits[block.id] ?? block.text
+      }))));
+      const response = await fetch(API_URL + '/api/pdf/editable/export', { method: 'POST', body: data });
+      const blob = await responseBlob(response);
+      const message = await downloadBlob(blob, 'codex-pdf-editable.pdf');
+      setStatus('PDF editable generado. ' + message + ' Se conservaron las páginas originales y se modificaron solo los bloques editados.');
+    } catch (error) {
+      setStatus('Error al exportar PDF editable: ' + (error.message || 'Error'));
+    } finally { setBusy(false); }
+  }
+
   async function convert() {
     if (!files.length || busy) return;
     setBusy(true);
@@ -300,6 +345,13 @@ function App() {
           <button type="button" className="add-page" disabled={busy} onClick={takePhoto}><Plus size={16}/> Añadir otra página con cámara</button>
         </div>}
         <button className="primary" disabled={!files.length || busy} onClick={recognize}>{busy ? 'Procesando…' : 'Reconocer documento'}</button>
+        {isPdf && <div className="convert-panel pdf-edit-panel">
+          <h4>PDF editable · conservar diseño</h4>
+          <p>Detecta textos y números en su posición original. Corrige solo lo necesario y descarga un PDF con las páginas y distribución conservadas.</p>
+          <button type="button" className="convert" disabled={busy} onClick={analyzeEditablePdf}>{pdfBlocks.length ? 'Volver a analizar PDF' : 'Analizar PDF editable'}</button>
+          {pdfBlocks.length > 0 && <button type="button" className="convert" disabled={busy || !changedPdfBlocks.length} onClick={exportEditablePdf}>Aplicar {changedPdfBlocks.length} cambio(s) y descargar PDF</button>}
+          <small className="pdf-note">Los PDF escaneados se procesan con OCR. Revisa el resultado antes de usarlo.</small>
+        </div>}
         <div className="convert-panel"><h4>Convertir PDF e imágenes</h4><p>Convierte archivos PDF, fotografías y escaneos directamente a Word o Excel editable. No necesitas reconocerlos primero.</p>
           <div className="format-options">
             <button type="button" className={format === 'docx' ? 'format active' : 'format'} onClick={() => setFormat('docx')}><FileText size={18}/> Word</button>
@@ -311,6 +363,16 @@ function App() {
       </aside>
       <article><h3>02 / VISTA Y EDICIÓN</h3>
         <div className="preview">{preview ? <img src={preview} alt={isPdf ? 'Primera página del PDF' : 'Documento fotografiado o seleccionado'}/> : 'La vista previa aparecerá aquí'}</div>
+        {pdfBlocks.length > 0 && <div className="pdf-block-editor">
+          <div className="pdf-block-heading"><b>03 / EDICIÓN SOBRE EL PDF ORIGINAL</b><small>{pdfBlocks.length} bloques · {changedPdfBlocks.length} modificados</small></div>
+          {pdfBlocks.map((block, index) => <label className="pdf-block" key={block.id}>
+            <span>Pág. {block.page} · Bloque {index + 1} · {block.source === 'ocr' ? 'OCR' : 'Texto PDF'}</span>
+            <textarea rows={2} value={pdfEdits[block.id] ?? block.text}
+              onChange={event => setPdfEdits(previous => ({ ...previous, [block.id]: event.target.value }))}
+            />
+          </label>)}
+          <button type="button" className="convert" disabled={busy || !changedPdfBlocks.length} onClick={exportEditablePdf}>Guardar cambios en PDF</button>
+        </div>}
         <textarea value={text} onChange={event => setText(event.target.value)} placeholder="El texto reconocido aparecerá aquí…"/>
         <h4 className="export-heading">Exportar texto reconocido y corregido</h4>
         <p className="hint">Estos botones generan un archivo nuevo a partir del texto que aparece en el editor. Primero debes reconocer el documento.</p>
