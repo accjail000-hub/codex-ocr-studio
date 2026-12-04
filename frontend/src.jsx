@@ -49,6 +49,27 @@ function App() {
     const boot = document.getElementById('boot-status');
     if (boot) boot.remove();
   }, []);
+  useEffect(() => {
+    let active = true;
+    const checkApi = async () => {
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 90000);
+        try {
+          const response = await fetch(API_URL + '/health', { method: 'GET', cache: 'no-store', signal: controller.signal });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          const result = await response.json();
+          if (active && result.status === 'ok') setStatus('Servidor OCR conectado. Puedes reconocer tu documento.');
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      } catch (error) {
+        if (active) setStatus('No se pudo verificar el servidor OCR (' + API_URL + '). Comprueba tu conexión a internet e inténtalo de nuevo. Detalle: ' + (error?.name === 'AbortError' ? 'Tiempo de espera agotado' : (error?.message || 'Error de red')));
+      }
+    };
+    checkApi();
+    return () => { active = false; };
+  }, []);
   const [files, setFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
   const [text, setText] = useState('');
@@ -140,7 +161,10 @@ function App() {
       setText(combined);
       setStatus(combined ? 'Análisis completado · ' + files.length + ' archivo(s) · ' + combined.length + ' caracteres.' : 'No se detectó texto. Prueba con una fotografía más nítida.');
     } catch (error) {
-      setStatus('Error de reconocimiento: ' + error.message);
+      const detail = error?.message || 'Error de red desconocido';
+      setStatus(detail === 'Failed to fetch'
+        ? 'No se pudo conectar con el servidor OCR en ' + API_URL + '. Verifica internet y vuelve a intentarlo. No se recibió respuesta del servidor.'
+        : 'Error de reconocimiento: ' + detail);
     } finally {
       setBusy(false);
     }
