@@ -28,23 +28,44 @@ def health():
 
 @app.post("/api/ocr/image")
 async def ocr_image(file: UploadFile = File(...), lang: str = "spa"):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(415, "Upload an image")
+    raw = await file.read()
     try:
-        im = Image.open(io.BytesIO(await file.read())).convert("RGB")
-        text = pytesseract.image_to_string(im, lang=lang)
-        data = pytesseract.image_to_data(im, lang=lang, output_type=pytesseract.Output.DICT)
+        # Validate actual image bytes rather than relying on Android's MIME type.
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        if im.width < 1200:
+            scale = min(3.0, 1200 / max(im.width, 1))
+            im = im.resize((int(im.width * scale), int(im.height * scale)), Image.Resampling.LANCZOS)
+        gray = ImageOps.grayscale(im)
+        gray = ImageOps.autocontrast(gray)
+        # OCR with the requested language, then a robust alternate page segmentation.
+        installed = set(pytesseract.get_languages(config=""))
+        ocr_lang = lang if lang in installed else ("spa" if "spa" in installed else "eng")
+        configs = ["--oem 3 --psm 6", "--oem 3 --psm 11"]
+        text = ""
+        for config in configs:
+            candidate = pytesseract.image_to_string(gray, lang=ocr_lang, config=config).strip()
+            if len(candidate) > len(text):
+                text = candidate
+            if len(text) >= 8:
+                break
+        data = pytesseract.image_to_data(gray, lang=ocr_lang, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT)
         words = [
             {"text": t.strip(), "x": int(data["left"][i]), "y": int(data["top"][i]),
              "width": int(data["width"][i]), "height": int(data["height"][i]),
              "confidence": float(data["conf"][i])}
             for i, t in enumerate(data["text"]) if t.strip()
         ]
-        return {"text": text, "words": words, "width": im.width, "height": im.height}
+        if not text:
+            raise HTTPException(422, "No se detectó texto en la imagen. Prueba con una imagen más nítida.")
+        return {"text": text, "words": words, "width": im.width, "height": im.height, "language": ocr_lang}
+    except HTTPException:
+        raise
     except pytesseract.TesseractNotFoundError:
-        raise HTTPException(503, "Tesseract unavailable")
+        raise HTTPException(503, "Tesseract no está instalado en el servidor.")
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, f"No se pudo leer la imagen: {e}")
 
 @app.post("/api/ocr/pdf")
 async def ocr_pdf(file: UploadFile = File(...), lang: str = "spa"):
