@@ -1,10 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
 import { registerPlugin } from '@capacitor/core';
 import { Camera, ScanText, Upload, Download, FileText, FileSpreadsheet, Plus, Trash2 } from 'lucide-react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './style.css';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const DocumentSaver = registerPlugin('DocumentSaver');
 
@@ -143,6 +147,7 @@ function App() {
   const [files, setFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
   const [pdfPreview, setPdfPreview] = useState('');
+  const pdfCanvasRef = useRef(null);
   const [text, setText] = useState('');
   const [pdfBlocks, setPdfBlocks] = useState([]);
   const [pdfEdits, setPdfEdits] = useState({});
@@ -161,28 +166,46 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    let loadingTask = null;
     const first = files[0];
     if (!first || !(first.type === 'application/pdf' || first.name.toLowerCase().endsWith('.pdf'))) {
       setPdfPreview('');
       return;
     }
-    const loadPreview = async () => {
+
+    setPdfPreview('loading');
+    const renderPage = async () => {
       try {
-        const data = new FormData();
-        data.append('file', first, first.name || 'documento.pdf');
-        const response = await fetch(API_URL + '/api/pdf/preview?page=' + currentPdfPage, { method: 'POST', body: data });
-        const result = await binaryJsonBlob(response, 'image/png');
-        // Use the server-validated Base64 PNG directly; no binary string conversion.
-        if (!cancelled) setPdfPreview('data:image/png;base64,' + result.base64);
+        const bytes = new Uint8Array(await first.arrayBuffer());
+        loadingTask = pdfjsLib.getDocument({ data: bytes });
+        const pdf = await loadingTask.promise;
+        if (cancelled) return;
+        setPdfPageCount(pdf.numPages);
+        const pageNumber = Math.min(Math.max(1, currentPdfPage), pdf.numPages);
+        const page = await pdf.getPage(pageNumber);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: 1.5 });
+        setPdfPageSize({ width: baseViewport.width, height: baseViewport.height });
+
+        const canvas = pdfCanvasRef.current;
+        if (!canvas || cancelled) return;
+        const context = canvas.getContext('2d', { alpha: false });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        await page.render({ canvasContext: context, viewport }).promise;
+        if (!cancelled) setPdfPreview('pdfjs');
       } catch (error) {
         if (!cancelled) {
           setPdfPreview('');
-          setStatus('No se pudo mostrar la vista previa del PDF: ' + (error.message || 'Error'));
+          setStatus('No se pudo renderizar el PDF con PDF.js: ' + (error?.message || 'Error de lectura'));
         }
       }
     };
-    loadPreview();
-    return () => { cancelled = true; };
+    renderPage();
+    return () => {
+      cancelled = true;
+      if (loadingTask) loadingTask.destroy();
+    };
   }, [files, currentPdfPage]);
 
 
@@ -422,14 +445,15 @@ function App() {
         <p className="status" aria-live="polite">{status}</p>
       </aside>
       <article><h3>02 / VISTA Y EDICIÓN</h3>
-        {isPdf && preview ? <div className="pdf-viewer">
+        {isPdf ? <div className="pdf-viewer">
           <div className="pdf-page-toolbar">
             <button type="button" disabled={currentPdfPage <= 1 || busy} onClick={() => setCurrentPdfPage(page => Math.max(1, page - 1))}>‹ Anterior</button>
             <span>Página {currentPdfPage} de {pdfPageCount}</span>
             <button type="button" disabled={currentPdfPage >= pdfPageCount || busy} onClick={() => setCurrentPdfPage(page => Math.min(pdfPageCount, page + 1))}>Siguiente ›</button>
           </div>
           <div className="pdf-page-frame" style={{ aspectRatio: pdfPageSize.width + ' / ' + pdfPageSize.height }}>
-            <img src={preview} alt={'Página ' + currentPdfPage + ' del PDF original'} onError={() => setStatus('La imagen de la página no pudo mostrarse en este dispositivo. Vuelve a cargar el PDF.')}/>
+            <canvas ref={pdfCanvasRef} aria-label={'Página ' + currentPdfPage + ' renderizada con PDF.js'} />
+            {pdfPreview === 'loading' && <span className="pdf-loading">Cargando página PDF…</span>}
             {pdfBlocks.filter(block => block.page === currentPdfPage).map(block => {
               const [x0, y0, x1, y1] = block.bbox;
               const selected = activePdfBlockId === block.id;
