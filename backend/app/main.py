@@ -169,7 +169,16 @@ def detect_table_grids(gray, words):
     joined = cv2.dilate(
         grid, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)), iterations=2
     )
-    count, labels, stats, _ = cv2.connectedComponentsWithStats((joined > 0).astype(np.uint8), 8)
+    # OpenCV Python bindings interpret the second positional argument as `labels`,
+    # not as connectivity. Passing `8` positionally can therefore return malformed
+    # stats (a scalar numpy.int32), which later breaks the five-value unpack below.
+    # Use named arguments so connectedComponentsWithStats returns its standard
+    # (count, labels, stats, centroids) tuple with an N x 5 stats matrix.
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (joined > 0).astype(np.uint8), connectivity=8, ltype=cv2.CV_32S
+    )
+    if stats is None or getattr(stats, "ndim", 0) != 2 or stats.shape[1] < 5:
+        raise RuntimeError("OpenCV no devolvió estadísticas válidas de componentes conectados.")
     candidates = []
     for index in range(1, count):
         x, y, tw, th, area = [int(value) for value in stats[index]]
