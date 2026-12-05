@@ -490,6 +490,14 @@ def _docx_add_ocr_layout(document, page):
                     paragraph.paragraph_format.line_spacing = 1.0
                     for run in paragraph.runs:
                         run.font.size = Pt(8)
+                cell_rows = content.get("cells", [])
+                if row_index < len(cell_rows) and col_index < len(cell_rows[row_index]):
+                    metadata = cell_rows[row_index][col_index]
+                    if metadata.get("text", "").strip() and metadata.get("confidence", 0) < 55:
+                        # Visually flag uncertain OCR instead of silently pretending it is exact.
+                        shading = OxmlElement("w:shd")
+                        shading.set(qn("w:fill"), "FFF2CC")
+                        cell._tc.get_or_add_tcPr().append(shading)
             if row_index == 0:
                 row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
 
