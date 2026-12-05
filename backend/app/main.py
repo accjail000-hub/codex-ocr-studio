@@ -8,7 +8,10 @@ import cv2
 import numpy as np
 import fitz
 from docx import Document
-from docx.shared import Inches
+from docx.shared import Inches, Pt
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from openpyxl import Workbook
 from pdf2docx import Converter
 
@@ -44,12 +47,15 @@ def prepare_camera_document(raw: bytes):
     scale = min(1.0, 2400.0 / max(h, w))
     if scale < 1.0:
         image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+    # First try a four-corner page transform. Some wrinkled pages have no
+    # reliable quadrilateral, so deskew below remains the fallback.
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150)
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     page = None
     area_limit = image.shape[0] * image.shape[1] * 0.20
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:20]:
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:30]:
         if cv2.contourArea(contour) < area_limit:
             continue
         approx = cv2.approxPolyDP(contour, 0.02 * cv2.arcLength(contour, True), True)
@@ -64,7 +70,33 @@ def prepare_camera_document(raw: bytes):
             target = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype="float32")
             matrix = cv2.getPerspectiveTransform(page, target)
             image = cv2.warpPerspective(image, matrix, (out_w, out_h), borderMode=cv2.BORDER_REPLICATE)
+
+    # Deskew using long near-horizontal page/table lines. This works even
+    # when a torn or curled page prevents reliable corner detection.
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    line_edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150, apertureSize=3)
+    lines = cv2.HoughLinesP(
+        line_edges, 1, np.pi / 1800,
+        threshold=max(50, int(min(gray.shape) * 0.08)),
+        minLineLength=max(80, int(gray.shape[1] * 0.12)),
+        maxLineGap=20
+    )
+    angles = []
+    if lines is not None:
+        for x1, y1, x2, y2 in lines[:, 0]:
+            angle = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+            if abs(angle) <= 12 and np.hypot(x2 - x1, y2 - y1) > gray.shape[1] * 0.10:
+                angles.append(angle)
+    if len(angles) >= 3:
+        angle = float(np.median(angles))
+        if 0.4 < abs(angle) <= 12:
+            matrix = cv2.getRotationMatrix2D((image.shape[1] / 2, image.shape[0] / 2), angle, 1.0)
+            image = cv2.warpAffine(
+                image, matrix, (image.shape[1], image.shape[0]),
+                flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+            )
     return Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+
 
 
 def group_ocr_lines(data):
@@ -77,46 +109,131 @@ def group_ocr_lines(data):
     return [" ".join(token for _, token in sorted(grouped[key])) for key in sorted(grouped)]
 
 
+def _cluster_projection(projection, threshold, merge_gap):
+    active = np.where(projection >= threshold)[0].tolist()
+    groups = []
+    for position in active:
+        if not groups or position - groups[-1][-1] > merge_gap:
+            groups.append([position])
+        else:
+            groups[-1].append(position)
+    return [int(round(float(np.mean(group)))) for group in groups]
+
+
+def _cell_text_from_words(words, x0, y0, x1, y1):
+    selected = []
+    for word in words:
+        cx = word.get("x", 0) + word.get("width", 0) / 2
+        cy = word.get("y", 0) + word.get("height", 0) / 2
+        if x0 <= cx < x1 and y0 <= cy < y1 and word.get("text", "").strip():
+            selected.append(word)
+    if not selected:
+        return "", 0.0
+    selected.sort(key=lambda item: (item.get("y", 0) + item.get("height", 0) / 2, item.get("x", 0)))
+    heights = [max(1, item.get("height", 1)) for item in selected]
+    line_tolerance = max(8, int(np.median(heights) * 0.75))
+    lines = []
+    for word in selected:
+        cy = word.get("y", 0) + word.get("height", 0) / 2
+        if not lines or abs(cy - lines[-1]["cy"]) > line_tolerance:
+            lines.append({"cy": cy, "words": [word]})
+        else:
+            lines[-1]["words"].append(word)
+            lines[-1]["cy"] = float(np.mean([w.get("y", 0) + w.get("height", 0) / 2 for w in lines[-1]["words"]]))
+    output = []
+    for line in lines:
+        line["words"].sort(key=lambda item: item.get("x", 0))
+        output.append(" ".join(item["text"].strip() for item in line["words"]))
+    confidence = float(np.mean([float(item.get("confidence", 0)) for item in selected]))
+    return "\n".join(output).strip(), confidence
+
+
 def detect_table_grids(gray, words):
+    """Detect complete table grids from line projections and assign OCR words to cells."""
     h, w = gray.shape[:2]
-    binary = cv2.adaptiveThreshold(255 - gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -2)
-    horizontal = cv2.morphologyEx(binary, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, w // 30), 1)))
-    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, h // 30))))
-    contours, _ = cv2.findContours(cv2.add(horizontal, vertical), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    tables = []
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
-        x, y, tw, th = cv2.boundingRect(contour)
-        if tw < w * 0.18 or th < h * 0.06 or cv2.contourArea(contour) < w * h * 0.003:
+    if h < 100 or w < 100:
+        return []
+    binary = cv2.adaptiveThreshold(
+        255 - gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C,
+        cv2.THRESH_BINARY, 21, -8
+    )
+    horizontal = cv2.morphologyEx(
+        binary, cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (max(25, w // 40), 1))
+    )
+    vertical = cv2.morphologyEx(
+        binary, cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(25, h // 40)))
+    )
+    grid = cv2.bitwise_or(horizontal, vertical)
+    joined = cv2.dilate(
+        grid, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)), iterations=2
+    )
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((joined > 0).astype(np.uint8), 8)
+    candidates = []
+    for index in range(1, count):
+        x, y, tw, th, area = [int(value) for value in stats[index]]
+        if tw < w * 0.18 or th < h * 0.06 or area < w * h * 0.003:
             continue
-        vcontours, _ = cv2.findContours(vertical[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        hcontours, _ = cv2.findContours(horizontal[y:y+th, x:x+tw], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        xs = sorted(set([x, x + tw] + [x + cv2.boundingRect(c)[0] + cv2.boundingRect(c)[2] // 2 for c in vcontours]))
-        ys = sorted(set([y, y + th] + [y + cv2.boundingRect(c)[1] + cv2.boundingRect(c)[3] // 2 for c in hcontours]))
-        xs = [v for v in xs if x <= v <= x + tw]
-        ys = [v for v in ys if y <= v <= y + th]
+        candidates.append((x, y, tw, th))
+    candidates.sort(key=lambda item: item[2] * item[3], reverse=True)
+
+    tables = []
+    for x, y, tw, th in candidates:
+        roi_h = horizontal[y:y + th, x:x + tw]
+        roi_v = vertical[y:y + th, x:x + tw]
+        # Projection peaks merge fragmented pieces of the same printed line.
+        x_projection = np.sum(roi_v > 0, axis=0)
+        y_projection = np.sum(roi_h > 0, axis=1)
+        xs = _cluster_projection(x_projection, max(18, int(th * 0.045)), max(6, int(min(w, h) * 0.006)))
+        ys = _cluster_projection(y_projection, max(18, int(tw * 0.045)), max(6, int(min(w, h) * 0.006)))
+        xs = [x + value for value in xs]
+        ys = [y + value for value in ys]
         if len(xs) < 3 or len(ys) < 2:
             continue
-        rows = []
-        for ri in range(len(ys) - 1):
-            row = []
-            for ci in range(len(xs) - 1):
-                selected = [word for word in words
-                    if xs[ci] <= word["x"] + word["width"] / 2 < xs[ci+1]
-                    and ys[ri] <= word["y"] + word["height"] / 2 < ys[ri+1]]
-                row.append(" ".join(item["text"] for item in sorted(selected, key=lambda item: (item["y"], item["x"]))))
-            rows.append(row)
-        if rows:
-            tables.append({"x": x, "y": y, "width": tw, "height": th, "rows": rows})
-    return tables[:5]
+        # Reject duplicate/near-duplicate boundaries and implausibly narrow cells.
+        xs = [value for i, value in enumerate(xs) if i == 0 or value - xs[i - 1] >= max(12, int(w * 0.012))]
+        ys = [value for i, value in enumerate(ys) if i == 0 or value - ys[i - 1] >= max(10, int(h * 0.006))]
+        if len(xs) < 3 or len(ys) < 2:
+            continue
+        rows, cells = [], []
+        for row_index in range(len(ys) - 1):
+            row_values, cell_values = [], []
+            for col_index in range(len(xs) - 1):
+                x0, x1 = xs[col_index], xs[col_index + 1]
+                y0, y1 = ys[row_index], ys[row_index + 1]
+                value, confidence = _cell_text_from_words(words, x0, y0, x1, y1)
+                row_values.append(value)
+                cell_values.append({
+                    "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0,
+                    "text": value, "confidence": confidence
+                })
+            rows.append(row_values)
+            cells.append(cell_values)
+        if any(value.strip() for row in rows for value in row):
+            tables.append({
+                "x": xs[0], "y": ys[0], "width": xs[-1] - xs[0],
+                "height": ys[-1] - ys[0], "rows": rows, "cells": cells,
+                "columns": len(xs) - 1
+            })
+    # Keep the largest non-overlapping grid regions; avoid nested fragments.
+    result = []
+    for table in sorted(tables, key=lambda item: item["width"] * item["height"], reverse=True):
+        left, top = table["x"], table["y"]
+        right, bottom = left + table["width"], top + table["height"]
+        if any(left >= item["x"] and top >= item["y"]
+               and right <= item["x"] + item["width"]
+               and bottom <= item["y"] + item["height"] for item in result):
+            continue
+        result.append(table)
+    return sorted(result, key=lambda item: (item["y"], item["x"]))[:5]
+
 
 
 def _run_ocr_best(image: Image.Image):
     # Fast path: one OCR pass for normal documents, with one fallback only
     # when the first pass returns too little or low-confidence text.
-    image = ImageOps.exif_transpose(image).convert("RGB")
-    image = prepare_camera_document(image_to_bytes(image))
+    image = prepare_camera_document(image_to_bytes(ImageOps.exif_transpose(image).convert("RGB")))
     if image.width < 1600:
         scale = min(2.0, 1600 / max(image.width, 1))
         image = image.resize((int(image.width * scale), int(image.height * scale)), Image.Resampling.LANCZOS)
@@ -286,16 +403,16 @@ def _ocr_image_layout(image: Image.Image):
 
 
 def _docx_add_ocr_layout(document, page):
-    """Insert OCR text and detected tables in their original top-to-bottom order."""
+    """Rebuild OCR content in reading order, preserving detected table rows and columns."""
     words = page.get("words") or []
     tables = page.get("tables") or []
     if not words:
         for line in page.get("text", "").splitlines():
             if line.strip():
-                document.add_paragraph(line.strip())
+                paragraph = document.add_paragraph(line.strip())
+                paragraph.paragraph_format.space_after = Pt(0)
         return
 
-    # Keep only the largest non-overlapping detected table regions.
     table_regions = []
     for table in sorted(tables, key=lambda item: item.get("width", 0) * item.get("height", 0), reverse=True):
         x, y = table.get("x", 0), table.get("y", 0)
@@ -306,7 +423,6 @@ def _docx_add_ocr_layout(document, page):
                for tx, ty, tr, tb, _existing in table_regions):
             continue
         table_regions.append((x, y, right, bottom, table))
-    table_regions.sort(key=lambda item: (item[1], item[0]))
 
     grouped = {}
     for word in words:
@@ -316,8 +432,8 @@ def _docx_add_ocr_layout(document, page):
     blocks = []
     for line_words in grouped.values():
         line_words.sort(key=lambda item: item.get("x", 0))
-        text = " ".join(item.get("text", "").strip() for item in line_words if item.get("text", "").strip())
-        if not text:
+        line_text = " ".join(item.get("text", "").strip() for item in line_words if item.get("text", "").strip())
+        if not line_text:
             continue
         x = min(item.get("x", 0) for item in line_words)
         y = min(item.get("y", 0) for item in line_words)
@@ -327,8 +443,7 @@ def _docx_add_ocr_layout(document, page):
                for cx, cy in centers
                for tx, ty, tr, tb, _ in table_regions):
             continue
-        blocks.append((y, x, "paragraph", text))
-
+        blocks.append((y, x, "paragraph", line_text))
     for x, y, right, bottom, table in table_regions:
         blocks.append((y, x, "table", table))
 
@@ -336,19 +451,48 @@ def _docx_add_ocr_layout(document, page):
     for _, _, kind, content in blocks:
         if kind == "paragraph":
             paragraph = document.add_paragraph(content)
-            paragraph.paragraph_format.space_after = 0
-        else:
-            rows = content.get("rows", [])
-            if not rows:
-                continue
-            col_count = max(len(row) for row in rows)
-            word_table = document.add_table(rows=0, cols=col_count)
-            word_table.style = "Table Grid"
-            word_table.autofit = True
-            for row_data in rows:
-                cells = word_table.add_row().cells
-                for col_index in range(col_count):
-                    cells[col_index].text = row_data[col_index] if col_index < len(row_data) else ""
+            paragraph.paragraph_format.space_after = Pt(0)
+            paragraph.paragraph_format.keep_together = True
+            continue
+
+        rows = content.get("rows", [])
+        if not rows:
+            continue
+        col_count = max(len(row) for row in rows)
+        word_table = document.add_table(rows=0, cols=col_count)
+        word_table.style = "Table Grid"
+        word_table.autofit = False
+        # Match the detected column proportions across the printable page width.
+        boundaries = []
+        for row_cells in content.get("cells", []):
+            if row_cells:
+                boundaries = [row_cells[0]["x"]] + [cell["x"] + cell["width"] for cell in row_cells]
+                break
+        if len(boundaries) == col_count + 1:
+            total_width = max(1, boundaries[-1] - boundaries[0])
+            for col_index in range(col_count):
+                ratio = max(0.03, (boundaries[col_index + 1] - boundaries[col_index]) / total_width)
+                word_table.columns[col_index].width = Inches(6.45 * ratio)
+
+        for row_index, row_data in enumerate(rows):
+            row = word_table.add_row()
+            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            for col_index in range(col_count):
+                cell = row.cells[col_index]
+                cell.text = row_data[col_index] if col_index < len(row_data) else ""
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+                if len(boundaries) == col_count + 1:
+                    ratio = max(0.03, (boundaries[col_index + 1] - boundaries[col_index]) / max(1, boundaries[-1] - boundaries[0]))
+                    cell.width = Inches(6.45 * ratio)
+                for paragraph in cell.paragraphs:
+                    paragraph.paragraph_format.space_before = Pt(0)
+                    paragraph.paragraph_format.space_after = Pt(0)
+                    paragraph.paragraph_format.line_spacing = 1.0
+                    for run in paragraph.runs:
+                        run.font.size = Pt(8)
+            if row_index == 0:
+                row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+
 
 
 def image_to_bytes(image: Image.Image):
