@@ -389,7 +389,7 @@ async def convert_pdf(file: UploadFile = File(...), format: str = Query("docx", 
                     if not text:
                         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
                         image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                        text = pytesseract.image_to_string(image, lang="spa")
+                        text, _tables, _words, _language = _run_ocr_best(image)
                     for line in text.splitlines():
                         if line.strip():
                             document.add_paragraph(line)
