@@ -40,8 +40,34 @@ def _order_points(points):
                      points[np.argmax(total)], points[np.argmax(diff)]], dtype="float32")
 
 
+def correct_document_orientation(image: Image.Image) -> Image.Image:
+    """Detect and correct 90/180/270-degree page rotations before OCR.
+
+    Tesseract OSD is used as a lightweight orientation detector. If there is
+    too little text or OSD data is unavailable, keep the original pixels
+    unchanged rather than guessing and rotating a correctly oriented page.
+    """
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    probe = image.copy()
+    probe.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+    try:
+        orientation = pytesseract.image_to_osd(
+            probe, config="--psm 0", output_type=pytesseract.Output.DICT
+        )
+        rotation = int(orientation.get("rotate", 0)) % 360
+        confidence = float(orientation.get("orientation_conf", 0) or 0)
+        if rotation in (90, 180, 270) and confidence >= 1.0:
+            # Tesseract reports clockwise correction degrees; PIL's positive
+            # rotate direction is counter-clockwise.
+            return image.rotate(-rotation, expand=True, resample=Image.Resampling.BICUBIC)
+    except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError, ValueError, KeyError):
+        # OSD can legitimately fail on short labels or pages with little text.
+        pass
+    return image
+
+
 def prepare_camera_document(raw: bytes):
-    source = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    source = correct_document_orientation(Image.open(io.BytesIO(raw)))
     image = cv2.cvtColor(np.array(source), cv2.COLOR_RGB2BGR)
     h, w = image.shape[:2]
     scale = min(1.0, 2400.0 / max(h, w))
@@ -328,7 +354,7 @@ async def ocr_pdf(file: UploadFile = File(...), lang: str = "spa"):
             else:
                 pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
                 image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                text = pytesseract.image_to_string(image, lang=lang)
+                text, _tables, _words, _language = _run_ocr_best(image)
             pages.append({"page": index + 1, "text": text})
         return {"pages": pages, "text": "\n\n".join(p["text"] for p in pages), "page_count": len(pages)}
     except Exception as e:
